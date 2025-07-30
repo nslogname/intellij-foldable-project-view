@@ -1,0 +1,186 @@
+package ski.chrzanow.foldableprojectview.settings
+
+import com.intellij.ide.projectView.impl.AbstractProjectTreeStructure
+import com.intellij.ide.projectView.impl.ProjectViewPane
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.components.service
+import com.intellij.openapi.observable.properties.PropertyGraph
+import com.intellij.openapi.options.SearchableConfigurable
+import com.intellij.openapi.project.Project
+import com.intellij.ui.OnePixelSplitter
+import com.intellij.ui.dsl.builder.*
+import com.intellij.util.ui.tree.TreeUtil
+import ski.chrzanow.foldableprojectview.FoldableProjectViewBundle.message
+import ski.chrzanow.foldableprojectview.projectView.FoldableTreeStructureProvider
+import javax.swing.BorderFactory.createEmptyBorder
+
+class FoldableProjectViewConfigurable(private val project: Project) : SearchableConfigurable {
+
+    private val settings = project.service<FoldableProjectSettings>()
+    private val propertyGraph = PropertyGraph()
+    private val foldingEnabledProperty = propertyGraph.lazyProperty { settings.foldingEnabled }
+    private val foldDirectoriesProperty = propertyGraph.lazyProperty { settings.foldDirectories }
+    private val foldIgnoredFilesProperty = propertyGraph.lazyProperty { settings.foldIgnoredFiles }
+    private val hideEmptyGroupsProperty = propertyGraph.lazyProperty { settings.hideEmptyGroups }
+    private val hideAllGroupsProperty = propertyGraph.lazyProperty { settings.hideAllGroups }
+    private val caseInsensitiveProperty = propertyGraph.lazyProperty { settings.caseInsensitive }
+    private val patternsProperty = propertyGraph.lazyProperty { settings.patterns ?: "" }
+    private val enableRealtimeGitignoreUpdateProperty = propertyGraph.lazyProperty { settings.enableRealtimeGitignoreUpdate }
+
+    private val settingsPanel = panel {
+        group(message("foldableProjectView.name")) {
+            row {
+                checkBox(message("foldableProjectView.settings.foldingEnabled"))
+                    .bindSelected(settings::foldingEnabled)
+                    .comment(message("foldableProjectView.settings.foldingEnabled.comment"))
+                    .onChanged { checkbox ->
+                        val enabled = checkbox.isSelected
+                        foldingEnabledProperty.set(enabled)
+                    }
+            }
+
+            row {
+                checkBox(message("foldableProjectView.settings.foldDirectories"))
+                    .bindSelected(settings::foldDirectories)
+                    .comment(message("foldableProjectView.settings.foldDirectories.comment"))
+                    .enabledIf(foldingEnabledProperty)
+                    .onChanged { checkbox ->
+                        foldDirectoriesProperty.set(checkbox.isSelected)
+                    }
+            }
+
+            row {
+                checkBox(message("foldableProjectView.settings.foldIgnoredFiles"))
+                    .bindSelected(settings::foldIgnoredFiles)
+                    .comment(message("foldableProjectView.settings.foldIgnoredFiles.comment"))
+                    .enabledIf(foldingEnabledProperty)
+                    .onChanged { checkbox ->
+                        foldIgnoredFilesProperty.set(checkbox.isSelected)
+                    }
+            }
+
+            row {
+                checkBox(message("foldableProjectView.settings.hideEmptyGroups"))
+                    .bindSelected(settings::hideEmptyGroups)
+                    .comment(message("foldableProjectView.settings.hideEmptyGroups.comment"))
+                    .enabledIf(foldingEnabledProperty)
+                    .onChanged { checkbox ->
+                        hideEmptyGroupsProperty.set(checkbox.isSelected)
+                    }
+            }
+
+            row {
+                checkBox(message("foldableProjectView.settings.hideAllGroups"))
+                    .bindSelected(settings::hideAllGroups)
+                    .comment(message("foldableProjectView.settings.hideAllGroups.comment"))
+                    .enabledIf(foldingEnabledProperty)
+                    .onChanged { checkbox ->
+                        hideAllGroupsProperty.set(checkbox.isSelected)
+                    }
+
+                contextHelp(
+                    message("foldableProjectView.settings.hideAllGroups.help.description"),
+                    message("foldableProjectView.settings.hideAllGroups.help")
+                )
+            }
+
+            row {
+                checkBox(message("foldableProjectView.settings.caseInsensitive"))
+                    .bindSelected(settings::caseInsensitive)
+                    .comment(message("foldableProjectView.settings.caseInsensitive.comment"))
+                    .enabledIf(foldingEnabledProperty)
+                    .onChanged { checkbox ->
+                        caseInsensitiveProperty.set(checkbox.isSelected)
+                    }
+            }
+
+            row {
+                checkBox("启用.gitignore实时更新")
+                    .bindSelected(settings::enableRealtimeGitignoreUpdate)
+                    .comment("启用后会实时监听.gitignore文件变化并更新项目视图（可能影响性能）")
+                    .enabledIf(foldingEnabledProperty)
+                    .onChanged { checkbox ->
+                        enableRealtimeGitignoreUpdateProperty.set(checkbox.isSelected)
+                    }
+            }
+        }
+
+        group(message("foldableProjectView.settings.foldingRules")) {
+            row {
+                expandableTextField()
+                    .bindText({ settings.patterns ?: "" }, { settings.patterns = it })
+                    .comment(message("foldableProjectView.settings.patterns.comment"))
+                    .resizableColumn()
+                    .applyToComponent {
+                        emptyText.text = message("foldableProjectView.settings.patterns")
+                    }
+                    .enabledIf(foldingEnabledProperty)
+                    .onChanged { textField ->
+                        patternsProperty.set(textField.text)
+                    }
+            }
+        }
+    }
+    private val projectView by lazy {
+        object : ProjectViewPane(project) {
+            override fun enableDnD() = Unit
+
+            override fun createStructure() = object : AbstractProjectTreeStructure(project) {
+                override fun getProviders() = try {
+                    listOf(FoldableTreeStructureProvider(project).apply {
+                        propertyGraph.afterPropagation {
+                            updateFromRoot(true)
+                        }
+                        withState(FoldableProjectState.fromGraphProperties(
+                            foldingEnabledProperty,
+                            foldDirectoriesProperty,
+                            hideEmptyGroupsProperty,
+                            hideAllGroupsProperty,
+                            foldIgnoredFilesProperty,
+                            caseInsensitiveProperty,
+                            patternsProperty,
+                            enableRealtimeGitignoreUpdateProperty,
+                        ))
+                    })
+                } catch (_: Exception) {
+                    // Return empty list if provider creation fails (e.g., in headless environment)
+                    emptyList()
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val ID = "ski.chrzanow.foldableprojectview.options.FoldableProjectViewConfigurable"
+    }
+
+    override fun getId() = ID
+
+    override fun getDisplayName() = message("foldableProjectView.name")
+
+    override fun createComponent() = OnePixelSplitter(.3f).apply {
+        firstComponent = settingsPanel.apply {
+            border = createEmptyBorder(10, 10, 10, 30)
+        }
+        secondComponent = projectView.createComponent().apply {
+            border = createEmptyBorder()
+        }
+        TreeUtil.promiseExpand(projectView.tree, 2)
+    }
+
+    override fun isModified() = settingsPanel.isModified()
+
+    override fun reset() = settingsPanel.reset()
+
+    override fun apply() {
+        val updated = isModified
+
+        settingsPanel.apply()
+        if (updated) {
+            ApplicationManager.getApplication()
+                .messageBus
+                .syncPublisher(FoldableProjectSettingsListener.TOPIC)
+                .settingsChanged(settings)
+        }
+    }
+}
