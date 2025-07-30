@@ -1,5 +1,5 @@
 <idea-plugin>
-    <id>ski.chrzanow.foldableprojectview</id>
+    <id>ski.chrzanow.foldableprojectviewfix</id>
     <name>Foldable ProjectView Fix</name>
     <vendor>hsz</vendor>
 
@@ -14,17 +14,12 @@
                 instance="ski.chrzanow.foldableprojectview.settings.FoldableProjectViewConfigurable"/>
         <treeStructureProvider
                 implementation="ski.chrzanow.foldableprojectview.projectView.FoldableTreeStructureProvider"/>
-        <projectService
-                serviceImplementation="ski.chrzanow.foldableprojectview.gitignore.GitIgnoreIndexManager"/>
-        <projectService
-                serviceImplementation="ski.chrzanow.foldableprojectview.indexing.ProjectIndexExclusionManager"/>
     </extensions>
 
     <actions>
         <action id="ProjectView.FoldRootFiles"
                 class="ski.chrzanow.foldableprojectview.actionSystem.FoldRootFilesAction"
-                text="Fold Root Files"
-                description="Action that lets you fold the files located in the root of your project">
+        >
             <add-to-group
                     group-id="ProjectView.ToolWindow.SecondaryActions"
                     relative-to-action="ProjectView.FoldIgnoredFiles"
@@ -32,12 +27,12 @@
         </action>
         <action id="ProjectView.FoldIgnoredFiles"
                 class="ski.chrzanow.foldableprojectview.actionSystem.FoldIgnoredFilesAction"
-                text="Fold Ignored Files"
-                description="Action that lets you fold the ignored files">
+        >
             <add-to-group
                     group-id="ProjectView.ToolWindow.SecondaryActions"
                     relative-to-action="ProjectView.FlattenPackages"
                     anchor="before"/>
         </action>
     </actions>
+    <resource-bundle>messages.FoldableProjectView</resource-bundle>
 </idea-plugin>
