@@ -13,6 +13,7 @@ import com.intellij.psi.search.FileTypeIndex
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.util.indexing.FileBasedIndex
 import ski.chrzanow.foldableprojectview.gitignore.GitIgnoreIndexManager
+import ski.chrzanow.foldableprojectview.utils.PathUtils
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -62,7 +63,7 @@ class ProjectIndexExclusionManager(private val project: Project) {
                 
                 // 找出新增的排除项
                 ignoredFiles.forEach { file ->
-                    val relativePath = getRelativePath(file)
+                    val relativePath = PathUtils.getRelativePath(file, project)
                     if (relativePath != null && !excludedPaths.containsKey(relativePath)) {
                         newExclusions.add(file)
                     }
@@ -96,7 +97,7 @@ class ProjectIndexExclusionManager(private val project: Project) {
         ApplicationManager.getApplication().runWriteAction {
             try {
                 addExclusionToModule(file)
-                val relativePath = getRelativePath(file)
+                val relativePath = PathUtils.getRelativePath(file, project)
                 if (relativePath != null) {
                     excludedPaths[relativePath] = file
                 }
@@ -118,7 +119,7 @@ class ProjectIndexExclusionManager(private val project: Project) {
         ApplicationManager.getApplication().runWriteAction {
             try {
                 removeExclusionFromModule(file)
-                val relativePath = getRelativePath(file)
+                val relativePath = PathUtils.getRelativePath(file, project)
                 if (relativePath != null) {
                     excludedPaths.remove(relativePath)
                 }
@@ -137,7 +138,7 @@ class ProjectIndexExclusionManager(private val project: Project) {
      * 检查文件是否被排除
      */
     fun isExcluded(file: VirtualFile): Boolean {
-        val relativePath = getRelativePath(file) ?: return false
+        val relativePath = PathUtils.getRelativePath(file, project) ?: return false
         return excludedPaths.containsKey(relativePath)
     }
     
@@ -284,30 +285,12 @@ class ProjectIndexExclusionManager(private val project: Project) {
     private fun updateExcludedPathsCache(ignoredFiles: Set<VirtualFile>) {
         excludedPaths.clear()
         ignoredFiles.forEach { file ->
-            val relativePath = getRelativePath(file)
+            val relativePath = PathUtils.getRelativePath(file, project)
             if (relativePath != null) {
                 excludedPaths[relativePath] = file
             }
         }
     }
     
-    private fun getRelativePath(file: VirtualFile): String? {
-        val projectBasePath = project.basePath ?: return null
-        val filePath = file.path
 
-        return if (filePath.startsWith(projectBasePath)) {
-            // 如果文件路径正好等于项目路径，返回空字符串（表示项目根目录）
-            if (filePath.length == projectBasePath.length) {
-                ""
-            } else if (filePath.length > projectBasePath.length && filePath[projectBasePath.length] == '/') {
-                // 确保路径分隔符存在，然后跳过它
-                filePath.substring(projectBasePath.length + 1)
-            } else {
-                // 路径不是项目的子路径
-                null
-            }
-        } else {
-            null
-        }
-    }
 }

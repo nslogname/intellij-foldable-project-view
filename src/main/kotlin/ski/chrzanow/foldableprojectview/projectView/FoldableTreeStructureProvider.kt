@@ -24,6 +24,7 @@ import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettingsListener
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectState
 import ski.chrzanow.foldableprojectview.gitignore.GitIgnoreIndexManager
 import ski.chrzanow.foldableprojectview.indexing.ProjectIndexExclusionManager
+import ski.chrzanow.foldableprojectview.utils.PathUtils
 
 class FoldableTreeStructureProvider(private val project: Project) : TreeStructureProvider {
 
@@ -197,19 +198,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
     }
 
     private fun matchesGlobPattern(pattern: String, name: String): Boolean {
-        if (pattern.isEmpty()) return false
-
-        // Convert glob pattern to regex
-        val regexPattern = pattern
-            .replace(".", "\\.")
-            .replace("*", ".*")
-            .replace("?", ".")
-
-        return try {
-            Pattern.compile(regexPattern).matcher(name).matches()
-        } catch (e: Exception) {
-            false
-        }
+        return PathUtils.matchesGlobPattern(pattern, name)
     }
 
     private fun setupIndexManagementCallbacks() {

@@ -1,10 +1,12 @@
 package ski.chrzanow.foldableprojectview.gitignore
 
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.BulkFileListener
@@ -12,10 +14,13 @@ import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.ProjectScope
 import com.intellij.util.indexing.FileBasedIndex
+import ski.chrzanow.foldableprojectview.utils.LRUCache
+import ski.chrzanow.foldableprojectview.utils.PathUtils
 import java.io.File
 import java.nio.file.Path
 import java.nio.file.Paths
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.regex.Pattern
 
 /**
@@ -23,7 +28,7 @@ import java.util.regex.Pattern
  * 负责解析 .gitignore 文件并管理项目索引的包含/排除状态
  */
 @Service(Service.Level.PROJECT)
-class GitIgnoreIndexManager(private val project: Project) {
+class GitIgnoreIndexManager(private val project: Project) : Disposable {
     
     companion object {
         private val LOG = Logger.getInstance(GitIgnoreIndexManager::class.java)
@@ -36,20 +41,25 @@ class GitIgnoreIndexManager(private val project: Project) {
     // 缓存已解析的 .gitignore 规则
     private val gitignoreRules = ConcurrentHashMap<VirtualFile, List<GitIgnoreRule>>()
     
-    // 缓存被忽略的文件路径
-    private val ignoredPaths = ConcurrentHashMap<String, Boolean>()
-    
+    // 使用 LRU 缓存文件忽略状态，避免内存无限增长
+    private val ignoredPathsCache = LRUCache<String, Boolean>(maxSize = 5000)
+
     // 项目文件索引
     private val projectFileIndex: ProjectFileIndex by lazy {
         ProjectFileIndex.getInstance(project)
     }
-    
-    // 回调函数列表
-    private val changeCallbacks = mutableListOf<() -> Unit>()
+
+    // 使用线程安全的回调列表
+    private val changeCallbacks = CopyOnWriteArrayList<() -> Unit>()
+
+    // 文件监听器连接，用于清理
+    private var fileListenerConnection: com.intellij.util.messages.MessageBusConnection? = null
     
     init {
         setupFileListener()
         loadAllGitignoreFiles()
+        // 注册为可释放资源
+        Disposer.register(project, this)
     }
     
     /**
@@ -63,17 +73,17 @@ class GitIgnoreIndexManager(private val project: Project) {
      * 检查文件是否被 .gitignore 忽略
      */
     fun isIgnored(file: VirtualFile): Boolean {
-        val relativePath = getRelativePath(file) ?: return false
-        
+        val relativePath = PathUtils.getRelativePath(file, project) ?: return false
+
         // 检查缓存
-        ignoredPaths[relativePath]?.let { return it }
-        
+        ignoredPathsCache.get(relativePath)?.let { return it }
+
         // 检查所有适用的 .gitignore 规则
         val ignored = checkIgnoreRules(file, relativePath)
-        
+
         // 缓存结果
-        ignoredPaths[relativePath] = ignored
-        
+        ignoredPathsCache.put(relativePath, ignored)
+
         return ignored
     }
     
@@ -82,8 +92,8 @@ class GitIgnoreIndexManager(private val project: Project) {
      */
     fun isIgnored(relativePath: String): Boolean {
         // 检查缓存
-        ignoredPaths[relativePath]?.let { return it }
-        
+        ignoredPathsCache.get(relativePath)?.let { return it }
+
         val projectBasePath = project.basePath ?: return false
         val file = VirtualFileManager.getInstance().findFileByUrl("file://$projectBasePath/$relativePath")
             ?: return false
@@ -98,14 +108,14 @@ class GitIgnoreIndexManager(private val project: Project) {
         ApplicationManager.getApplication().runWriteAction {
             try {
                 // 清除缓存
-                val relativePath = getRelativePath(file)
+                val relativePath = PathUtils.getRelativePath(file, project)
                 if (relativePath != null) {
-                    ignoredPaths.remove(relativePath)
+                    ignoredPathsCache.remove(relativePath)
                 }
-                
+
                 // 触发重新索引
                 FileBasedIndex.getInstance().requestReindex(file)
-                
+
                 LOG.info("Reindexed file: ${file.path}")
             } catch (e: Exception) {
                 LOG.warn("Failed to reindex file: ${file.path}", e)
@@ -120,9 +130,9 @@ class GitIgnoreIndexManager(private val project: Project) {
         ApplicationManager.getApplication().runWriteAction {
             files.forEach { file ->
                 try {
-                    val relativePath = getRelativePath(file)
+                    val relativePath = PathUtils.getRelativePath(file, project)
                     if (relativePath != null) {
-                        ignoredPaths.remove(relativePath)
+                        ignoredPathsCache.remove(relativePath)
                     }
                     FileBasedIndex.getInstance().requestReindex(file)
                 } catch (e: Exception) {
@@ -154,21 +164,21 @@ class GitIgnoreIndexManager(private val project: Project) {
      * 清除所有缓存并重新加载
      */
     fun refresh() {
-        ignoredPaths.clear()
+        ignoredPathsCache.clear()
         gitignoreRules.clear()
         loadAllGitignoreFiles()
         notifyCallbacks()
     }
     
     private fun setupFileListener() {
-        val connection = project.messageBus.connect(project)
-        connection.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
+        fileListenerConnection = project.messageBus.connect(project)
+        fileListenerConnection?.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
             override fun after(events: List<VFileEvent>) {
                 val gitignoreChanged = events.any { event ->
                     val file = event.file
                     file != null && file.name == ".gitignore"
                 }
-                
+
                 if (gitignoreChanged) {
                     ApplicationManager.getApplication().invokeLater {
                         handleGitignoreChange(events)
@@ -180,13 +190,13 @@ class GitIgnoreIndexManager(private val project: Project) {
     
     private fun handleGitignoreChange(events: List<VFileEvent>) {
         val affectedFiles = mutableSetOf<VirtualFile>()
-        
+
         events.forEach { event ->
             val file = event.file
             if (file != null && file.name == ".gitignore") {
                 // 重新加载这个 .gitignore 文件
                 loadGitignoreFile(file)
-                
+
                 // 收集受影响的文件
                 val directory = file.parent
                 if (directory != null) {
@@ -194,7 +204,10 @@ class GitIgnoreIndexManager(private val project: Project) {
                 }
             }
         }
-        
+
+        // 清理缓存中受影响的路径
+        clearAffectedCache(affectedFiles)
+
         // 重新索引受影响的文件
         if (affectedFiles.isNotEmpty()) {
             reindexFiles(affectedFiles)
@@ -253,8 +266,8 @@ class GitIgnoreIndexManager(private val project: Project) {
     
     private fun checkIgnoreRules(file: VirtualFile, relativePath: String): Boolean {
         // 检查所有适用的 .gitignore 规则
-        gitignoreRules.values.forEach { rules ->
-            rules.forEach { rule ->
+        for (rules in gitignoreRules.values) {
+            for (rule in rules) {
                 if (rule.matches(file, relativePath)) {
                     return !rule.isNegation // 如果是否定规则，则不忽略
                 }
@@ -263,24 +276,34 @@ class GitIgnoreIndexManager(private val project: Project) {
         return false
     }
     
-    private fun getRelativePath(file: VirtualFile): String? {
-        val projectBasePath = project.basePath ?: return null
-        val filePath = file.path
-
-        return if (filePath.startsWith(projectBasePath)) {
-            // 如果文件路径正好等于项目路径，返回空字符串（表示项目根目录）
-            if (filePath.length == projectBasePath.length) {
-                ""
-            } else if (filePath.length > projectBasePath.length && filePath[projectBasePath.length] == '/') {
-                // 确保路径分隔符存在，然后跳过它
-                filePath.substring(projectBasePath.length + 1)
-            } else {
-                // 路径不是项目的子路径
-                null
+    /**
+     * 清理受影响文件的缓存
+     */
+    private fun clearAffectedCache(affectedFiles: Set<VirtualFile>) {
+        affectedFiles.forEach { file ->
+            val relativePath = PathUtils.getRelativePath(file, project)
+            if (relativePath != null) {
+                ignoredPathsCache.remove(relativePath)
             }
-        } else {
-            null
         }
+    }
+
+    /**
+     * 实现 Disposable 接口，清理资源
+     */
+    override fun dispose() {
+        // 清理监听器连接
+        fileListenerConnection?.disconnect()
+        fileListenerConnection = null
+
+        // 清理缓存
+        ignoredPathsCache.clear()
+        gitignoreRules.clear()
+
+        // 清理回调列表
+        changeCallbacks.clear()
+
+        LOG.info("GitIgnoreIndexManager disposed for project: ${project.name}")
     }
     
     private fun collectAffectedFiles(directory: VirtualFile, result: MutableSet<VirtualFile>) {
