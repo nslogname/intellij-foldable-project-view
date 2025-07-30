@@ -12,12 +12,12 @@
                 bundle="messages.FoldableProjectView"
                 id="FoldableProjectViewConfigurable"
                 instance="ski.chrzanow.foldableprojectview.settings.FoldableProjectViewConfigurable"/>
-
-        <projectService
-                serviceImplementation="ski.chrzanow.foldableprojectview.settings.FoldableProjectSettings"/>
-
         <treeStructureProvider
                 implementation="ski.chrzanow.foldableprojectview.projectView.FoldableTreeStructureProvider"/>
+        <projectService
+                serviceImplementation="ski.chrzanow.foldableprojectview.gitignore.GitIgnoreIndexManager"/>
+        <projectService
+                serviceImplementation="ski.chrzanow.foldableprojectview.indexing.ProjectIndexExclusionManager"/>
     </extensions>
 
     <actions>

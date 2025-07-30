@@ -25,7 +25,7 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
     private val hideAllGroupsProperty = propertyGraph.lazyProperty { settings.hideAllGroups }
     private val caseInsensitiveProperty = propertyGraph.lazyProperty { settings.caseInsensitive }
     private val patternsProperty = propertyGraph.lazyProperty { settings.patterns ?: "" }
-    private val enableRealtimeGitignoreUpdateProperty = propertyGraph.lazyProperty { settings.enableRealtimeGitignoreUpdate }
+    private val enableAutoIndexManagementProperty = propertyGraph.lazyProperty { settings.enableAutoIndexManagement }
 
     private val settingsPanel = panel {
         group(message("foldableProjectView.name")) {
@@ -85,22 +85,22 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
             }
 
             row {
+                checkBox(message("foldableProjectView.settings.enableAutoIndexManagement"))
+                    .bindSelected(settings::enableAutoIndexManagement)
+                    .comment(message("foldableProjectView.settings.enableAutoIndexManagement.comment"))
+                    .enabledIf(foldingEnabledProperty)
+                    .onChanged { checkbox ->
+                        enableAutoIndexManagementProperty.set(checkbox.isSelected)
+                    }
+            }
+
+            row {
                 checkBox(message("foldableProjectView.settings.caseInsensitive"))
                     .bindSelected(settings::caseInsensitive)
                     .comment(message("foldableProjectView.settings.caseInsensitive.comment"))
                     .enabledIf(foldingEnabledProperty)
                     .onChanged { checkbox ->
                         caseInsensitiveProperty.set(checkbox.isSelected)
-                    }
-            }
-
-            row {
-                checkBox("启用.gitignore实时更新")
-                    .bindSelected(settings::enableRealtimeGitignoreUpdate)
-                    .comment("启用后会实时监听.gitignore文件变化并更新项目视图（可能影响性能）")
-                    .enabledIf(foldingEnabledProperty)
-                    .onChanged { checkbox ->
-                        enableRealtimeGitignoreUpdateProperty.set(checkbox.isSelected)
                     }
             }
         }
@@ -134,12 +134,12 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
                         withState(FoldableProjectState.fromGraphProperties(
                             foldingEnabledProperty,
                             foldDirectoriesProperty,
+                            foldIgnoredFilesProperty,
                             hideEmptyGroupsProperty,
                             hideAllGroupsProperty,
-                            foldIgnoredFilesProperty,
                             caseInsensitiveProperty,
+                            enableAutoIndexManagementProperty,
                             patternsProperty,
-                            enableRealtimeGitignoreUpdateProperty,
                         ))
                     })
                 } catch (_: Exception) {

@@ -10,8 +10,8 @@ interface FoldableProjectState {
     val hideEmptyGroups: Boolean
     val hideAllGroups: Boolean
     val caseInsensitive: Boolean
+    val enableAutoIndexManagement: Boolean
     val patterns: String?
-    val enableRealtimeGitignoreUpdate: Boolean
 
     companion object {
         fun fromGraphProperties(
@@ -21,8 +21,8 @@ interface FoldableProjectState {
             hideEmptyGroupsProperty: GraphProperty<Boolean>,
             hideAllGroupsProperty: GraphProperty<Boolean>,
             caseInsensitiveProperty: GraphProperty<Boolean>,
+            enableAutoIndexManagementProperty: GraphProperty<Boolean>,
             patternsProperty: GraphProperty<String>,
-            enableRealtimeGitignoreUpdateProperty: GraphProperty<Boolean>,
         ) = object : FoldableProjectState {
             override val foldingEnabled: Boolean get() = foldingEnabledProperty.get()
             override val foldDirectories: Boolean get() = foldDirectoriesProperty.get()
@@ -30,8 +30,8 @@ interface FoldableProjectState {
             override val hideEmptyGroups: Boolean get() = hideEmptyGroupsProperty.get()
             override val hideAllGroups: Boolean get() = hideAllGroupsProperty.get()
             override val caseInsensitive: Boolean get() = caseInsensitiveProperty.get()
+            override val enableAutoIndexManagement: Boolean get() = enableAutoIndexManagementProperty.get()
             override val patterns: String get() = patternsProperty.get()
-            override val enableRealtimeGitignoreUpdate: Boolean get() = enableRealtimeGitignoreUpdateProperty.get()
         }
     }
 }

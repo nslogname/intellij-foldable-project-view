@@ -7,6 +7,7 @@ import com.intellij.ide.projectView.ViewSettings
 import com.intellij.ide.projectView.impl.nodes.PsiDirectoryNode
 import com.intellij.ide.projectView.impl.nodes.PsiFileNode
 import com.intellij.ide.util.treeView.AbstractTreeNode
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.module.ModuleUtil
 import com.intellij.openapi.project.Project
@@ -21,6 +22,8 @@ import java.util.regex.Pattern
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettings
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettingsListener
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectState
+import ski.chrzanow.foldableprojectview.gitignore.GitIgnoreIndexManager
+import ski.chrzanow.foldableprojectview.indexing.ProjectIndexExclusionManager
 
 class FoldableTreeStructureProvider(private val project: Project) : TreeStructureProvider {
 
@@ -31,11 +34,14 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
     private val projectView = ProjectView.getInstance(project)
     private val state get() = previewState ?: settings
 
-    // 智能刷新管理器
-    private val foldableSmartRefreshManager = FoldableSmartRefreshManager(project).apply {
-        setRefreshCallback {
-            projectView.currentProjectViewPane?.updateFromRoot(true)
-        }
+    // GitIgnore 索引管理器
+    private val gitIgnoreManager: GitIgnoreIndexManager by lazy {
+        GitIgnoreIndexManager.getInstance(project)
+    }
+
+    // 项目索引排除管理器
+    private val indexExclusionManager: ProjectIndexExclusionManager by lazy {
+        ProjectIndexExclusionManager.getInstance(project)
     }
 
     init {
@@ -56,8 +62,8 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                 override fun fileStatusesChanged() {
                     try {
                         if (settings.foldIgnoredFiles) {
-                            // 使用防抖刷新，避免隐藏文件夹内频繁变化导致的过度刷新
-                            foldableSmartRefreshManager.requestRefresh()
+                            // 直接刷新项目视图
+                            refreshProjectView()
                         }
                     } catch (e: Exception) {
                         // Ignore errors during plugin reload
@@ -70,6 +76,9 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
 
         // 监听.gitignore文件的变化
         setupGitignoreListener()
+
+        // 设置索引管理器的回调
+        setupIndexManagementCallbacks()
     }
 
     override fun modify(
@@ -129,13 +138,13 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
 
     private fun setupGitignoreListener() {
         try {
-            // 只有在用户启用实时更新时才监听
-            if (!settings.enableRealtimeGitignoreUpdate) return
+            // 只有在用户启用自动索引管理时才监听
+            if (!state.enableAutoIndexManagement) return
 
             val connection = project.messageBus.connect(project)
             connection.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
                 override fun after(events: List<VFileEvent>) {
-                    if (!settings.foldIgnoredFiles || !settings.enableRealtimeGitignoreUpdate) return
+                    if (!state.foldIgnoredFiles || !state.enableAutoIndexManagement) return
 
                     // 只监听.gitignore文件的变化
                     val hasGitignoreChanges = events.any { event ->
@@ -144,8 +153,10 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                     }
 
                     if (hasGitignoreChanges) {
-                        // 使用智能刷新管理器
-                        foldableSmartRefreshManager.requestRefresh()
+                        // 直接刷新项目视图（新的管理器已经有防抖机制）
+                        ApplicationManager.getApplication().invokeLater {
+                            projectView.currentProjectViewPane?.updateFromRoot(true)
+                        }
                     }
                 }
             })
@@ -155,13 +166,34 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
     }
 
     private fun refreshProjectView() {
-        // 使用智能刷新管理器
-        foldableSmartRefreshManager.requestRefresh()
+        // 直接刷新项目视图
+        ApplicationManager.getApplication().invokeLater {
+            projectView.currentProjectViewPane?.updateFromRoot(true)
+        }
     }
 
     private fun isIgnoredFile(node: AbstractTreeNode<*>): Boolean {
-        // 简化的忽略文件检查，避免复杂的VCS操作
-        return node.fileStatus == FileStatus.IGNORED
+        // 使用增强的 GitIgnore 检测
+        return when (node) {
+            is ProjectViewNode -> {
+                val file = node.virtualFile
+                if (file != null) {
+                    // 优先使用 GitIgnore 管理器的检测结果
+                    gitIgnoreManager.isIgnored(file) ||
+                    // 备用：检查文件状态
+                    node.fileStatus == FileStatus.IGNORED ||
+                    // 检查是否被索引排除管理器排除
+                    indexExclusionManager.isExcluded(file)
+                } else {
+                    // 如果没有虚拟文件，回退到简单检查
+                    node.fileStatus == FileStatus.IGNORED
+                }
+            }
+            else -> {
+                // 对于其他类型的节点，使用简单检查
+                node.fileStatus == FileStatus.IGNORED
+            }
+        }
     }
 
     private fun matchesGlobPattern(pattern: String, name: String): Boolean {
@@ -177,6 +209,18 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
             Pattern.compile(regexPattern).matcher(name).matches()
         } catch (e: Exception) {
             false
+        }
+    }
+
+    private fun setupIndexManagementCallbacks() {
+        // 当 GitIgnore 管理器检测到变化时，同步更新项目视图
+        gitIgnoreManager.addChangeCallback {
+            if (state.enableAutoIndexManagement) {
+                // 触发索引排除管理器更新
+                indexExclusionManager.refreshExclusions()
+                // 刷新项目视图
+                refreshProjectView()
+            }
         }
     }
 }
