@@ -120,15 +120,23 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
             }
         }
         .filter {
-            when (it) {
+            // 检查是否匹配模式
+            val nameMatches = when (it) {
                 is ProjectViewNode -> it.virtualFile?.name ?: it.name
                 else -> it.name
             }.caseInsensitive().let { name ->
                 state.patterns
                     .caseInsensitive()
                     .split(' ')
+                    .filter { pattern -> pattern.isNotEmpty() }
                     .any { pattern -> matchesGlobPattern(pattern, name) }
-            }.or(state.foldIgnoredFiles and isIgnoredFile(it))
+            }
+
+            // 检查是否为被忽略的文件
+            val ignoredFileMatches = state.foldIgnoredFiles && isIgnoredFile(it)
+
+            // 只要满足其中一个条件就折叠
+            nameMatches || ignoredFileMatches
         }
 
     private fun String?.caseInsensitive() = when {

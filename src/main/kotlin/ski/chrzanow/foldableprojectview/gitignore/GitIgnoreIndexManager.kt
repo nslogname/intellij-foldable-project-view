@@ -3,6 +3,7 @@ package ski.chrzanow.foldableprojectview.gitignore
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
+import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
@@ -14,6 +15,7 @@ import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.psi.search.GlobalSearchScope
 import com.intellij.psi.search.ProjectScope
 import com.intellij.util.indexing.FileBasedIndex
+import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettings
 import ski.chrzanow.foldableprojectview.utils.LRUCache
 import ski.chrzanow.foldableprojectview.utils.PathUtils
 import java.io.File
@@ -47,6 +49,11 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
     // 项目文件索引
     private val projectFileIndex: ProjectFileIndex by lazy {
         ProjectFileIndex.getInstance(project)
+    }
+
+    // 项目设置
+    private val settings: FoldableProjectSettings by lazy {
+        project.service<FoldableProjectSettings>()
     }
 
     // 使用线程安全的回调列表
@@ -230,7 +237,7 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
         directory.children?.forEach { child ->
             if (child.name == ".gitignore" && !child.isDirectory) {
                 callback(child)
-            } else if (child.isDirectory && !isIgnored(child)) {
+            } else if (child.isDirectory) {
                 findGitignoreFiles(child, callback)
             }
         }
