@@ -1,0 +1,29 @@
+# Ktlint configuration file
+# See: https://pinterest.github.io/ktlint/latest/rules/configuration-ktlint/
+
+disabled_rules:
+  # 允许通配符导入，因为IntelliJ插件开发中经常需要
+  - "standard:no-wildcard-imports"
+  # 允许未使用的导入，在开发过程中可能暂时存在
+  - "standard:no-unused-imports"
+
+indent_style: space
+indent_size: 4
+continuation_indent_size: 4
+max_line_length: 120
+
+# 自定义规则配置
+ktlint_standard_import-ordering:
+  disabled: false
+
+ktlint_standard_no-blank-line-before-rbrace:
+  disabled: false
+
+ktlint_standard_trailing-comma-on-call-site:
+  disabled: true
+
+ktlint_standard_trailing-comma-on-declaration-site:
+  disabled: true
+
+ktlint_standard_no-wildcard-imports:
+  disabled: true

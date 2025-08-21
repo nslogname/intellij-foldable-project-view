@@ -15,7 +15,6 @@ class FoldableProjectViewNode(
     settings: ViewSettings?,
     private val children: Set<AbstractTreeNode<*>>,
 ) : ProjectViewNode<String>(project, FoldableProjectViewBundle.message("foldableProjectView.name"), settings) {
-
     override fun update(presentation: PresentationData) {
         presentation.apply {
             val text = FoldableProjectViewBundle.message("foldableProjectView.node", children.size)
@@ -28,7 +27,8 @@ class FoldableProjectViewNode(
 
     override fun getChildren() = children
 
-    override fun contains(file: VirtualFile) = children.firstOrNull {
-        it is ProjectViewNode && it.virtualFile == file
-    } != null
+    override fun contains(file: VirtualFile) =
+        children.firstOrNull {
+            it is ProjectViewNode && it.virtualFile == file
+        } != null
 }

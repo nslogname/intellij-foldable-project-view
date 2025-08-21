@@ -11,7 +11,6 @@ import com.intellij.util.xmlb.annotations.OptionTag
 @Service(Service.Level.PROJECT)
 @State(name = "FoldableProjectSettings", storages = [Storage(StoragePathMacros.WORKSPACE_FILE)])
 class FoldableProjectSettings : FoldableProjectState, BaseState(), PersistentStateComponent<FoldableProjectSettings> {
-
     @get:OptionTag("FOLDING_ENABLED")
     override var foldingEnabled by property(true)
 
@@ -29,9 +28,6 @@ class FoldableProjectSettings : FoldableProjectState, BaseState(), PersistentSta
 
     @get:OptionTag("HIDE_IGNORED_FILES")
     override var foldIgnoredFiles by property(true)
-
-    @get:OptionTag("ENABLE_AUTO_INDEX_MANAGEMENT")
-    override var enableAutoIndexManagement by property(true)
 
     @get:OptionTag("PATTERNS")
     override var patterns by string("")

@@ -7,27 +7,27 @@ import com.intellij.ide.projectView.ViewSettings
 import com.intellij.ide.projectView.impl.nodes.PsiDirectoryNode
 import com.intellij.ide.projectView.impl.nodes.PsiFileNode
 import com.intellij.ide.util.treeView.AbstractTreeNode
+import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.module.ModuleUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.guessModuleDir
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vcs.FileStatus
 import com.intellij.openapi.vcs.FileStatusListener
 import com.intellij.openapi.vcs.FileStatusManager
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.BulkFileListener
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
-import java.util.regex.Pattern
+import ski.chrzanow.foldableprojectview.gitignore.GitIgnoreIndexManager
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettings
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettingsListener
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectState
-import ski.chrzanow.foldableprojectview.gitignore.GitIgnoreIndexManager
-import ski.chrzanow.foldableprojectview.indexing.ProjectIndexExclusionManager
 import ski.chrzanow.foldableprojectview.utils.PathUtils
+import ski.chrzanow.foldableprojectview.utils.PerformanceMonitor
 
 class FoldableTreeStructureProvider(private val project: Project) : TreeStructureProvider {
-
     private val settings: FoldableProjectSettings by lazy {
         project.service<FoldableProjectSettings>()
     }
@@ -40,46 +40,54 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         GitIgnoreIndexManager.getInstance(project)
     }
 
-    // 项目索引排除管理器
-    private val indexExclusionManager: ProjectIndexExclusionManager by lazy {
-        ProjectIndexExclusionManager.getInstance(project)
-    }
+    // 内部Disposable用于管理资源，注册到项目级服务
+    private val disposable =
+        Disposable {
+            // 资源清理会自动处理
+        }.also {
+            // 注册到GitIgnoreIndexManager服务，而不是project
+            Disposer.register(gitIgnoreManager, it)
+        }
 
     init {
         try {
+            // 使用内部disposable管理连接生命周期
             project.messageBus
-                .connect(project)
-                .subscribe(FoldableProjectSettingsListener.TOPIC, object : FoldableProjectSettingsListener {
-                    override fun settingsChanged(settings: FoldableProjectSettings) {
-                        refreshProjectView()
-                    }
-                })
-        } catch (e: Exception) {
+                .connect(disposable)
+                .subscribe(
+                    FoldableProjectSettingsListener.TOPIC,
+                    object : FoldableProjectSettingsListener {
+                        override fun settingsChanged(settings: FoldableProjectSettings) {
+                            refreshProjectView()
+                        }
+                    },
+                )
+        } catch (_: Exception) {
             // Ignore errors during plugin reload
         }
 
         try {
-            FileStatusManager.getInstance(project).addFileStatusListener(object : FileStatusListener {
-                override fun fileStatusesChanged() {
-                    try {
-                        if (settings.foldIgnoredFiles) {
-                            // 直接刷新项目视图
-                            refreshProjectView()
+            FileStatusManager.getInstance(project).addFileStatusListener(
+                object : FileStatusListener {
+                    override fun fileStatusesChanged() {
+                        try {
+                            if (settings.foldIgnoredFiles) {
+                                // 直接刷新项目视图
+                                refreshProjectView()
+                            }
+                        } catch (_: Exception) {
+                            // Ignore errors during plugin reload
                         }
-                    } catch (e: Exception) {
-                        // Ignore errors during plugin reload
                     }
-                }
-            }, project)
-        } catch (e: Exception) {
+                },
+                disposable,
+            )
+        } catch (_: Exception) {
             // Ignore FileStatusManager errors in headless environment
         }
 
         // 监听.gitignore文件的变化
         setupGitignoreListener()
-
-        // 设置索引管理器的回调
-        setupIndexManagementCallbacks()
     }
 
     override fun modify(
@@ -87,17 +95,20 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         children: MutableCollection<AbstractTreeNode<*>>,
         viewSettings: ViewSettings?,
     ): Collection<AbstractTreeNode<*>> {
-        val project = parent.project ?: return children
+        return PerformanceMonitor.measureTime("modify", "children=${children.size}") {
+            val project = parent.project ?: return@measureTime children
 
-        return when {
-            !state.foldingEnabled -> children
-            parent !is PsiDirectoryNode -> children
-            !isModule(parent, project) -> children
-            else -> children.match().toSet().let { matched ->
-                when {
-                    state.hideAllGroups -> children - matched
-                    state.hideEmptyGroups && matched.isEmpty() -> children
-                    else -> children - matched + FoldableProjectViewNode(project, viewSettings, matched)
+            when {
+                !state.foldingEnabled -> children
+                parent !is PsiDirectoryNode -> children
+                !isModule(parent, project) -> children
+                else -> {
+                    val matched = children.match().toSet()
+                    when {
+                        state.hideAllGroups -> children - matched
+                        state.hideEmptyGroups && matched.isEmpty() -> children
+                        else -> children - matched + FoldableProjectViewNode(project, viewSettings, matched)
+                    }
                 }
             }
         }
@@ -107,69 +118,105 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         previewState = state
     }
 
-    private fun isModule(node: PsiDirectoryNode, project: Project) = node.virtualFile?.let {
+    private fun isModule(
+        node: PsiDirectoryNode,
+        project: Project,
+    ) = node.virtualFile?.let {
         ModuleUtil.findModuleForFile(it, project)?.guessModuleDir() == it
     } ?: false
 
-    private fun MutableCollection<AbstractTreeNode<*>>.match() = this
-        .filter {
-            when (it) {
-                is PsiDirectoryNode -> state.foldDirectories
-                is PsiFileNode -> true
-                else -> false
-            }
+    private fun MutableCollection<AbstractTreeNode<*>>.match() =
+        PerformanceMonitor.measureTime("match", "nodes=${this.size}") {
+            // 预处理模式，避免重复分割和处理
+            val patterns =
+                if (state.patterns?.isNotEmpty() == true) {
+                    state.patterns
+                        .caseInsensitive()
+                        .split(' ')
+                        .filter { it.isNotEmpty() }
+                } else {
+                    emptyList()
+                }
+
+            this
+                .filter {
+                    when (it) {
+                        is PsiDirectoryNode -> state.foldDirectories
+                        is PsiFileNode -> true
+                        else -> false
+                    }
+                }
+                .filter { node ->
+                    // 检查是否匹配模式
+                    val nameMatches =
+                        if (patterns.isNotEmpty()) {
+                            val name =
+                                when (node) {
+                                    is ProjectViewNode -> node.virtualFile?.name ?: node.name
+                                    else -> node.name
+                                }
+
+                            // 只在需要时进行大小写转换
+                            val targetName = if (state.caseInsensitive) name?.lowercase() else name
+
+                            targetName?.let { target ->
+                                patterns.any { pattern ->
+                                    matchesGlobPattern(pattern, target)
+                                }.also { matched ->
+                                    if (matched) PerformanceMonitor.incrementCounter("match.pattern")
+                                }
+                            } ?: false
+                        } else {
+                            false
+                        }
+
+                    // 检查是否为被忽略的文件
+                    val ignoredFileMatches =
+                        if (state.foldIgnoredFiles) {
+                            isIgnoredFile(node).also { ignored ->
+                                if (ignored) PerformanceMonitor.incrementCounter("match.ignored")
+                            }
+                        } else {
+                            false
+                        }
+
+                    // 只要满足其中一个条件就折叠
+                    nameMatches || ignoredFileMatches
+                }
         }
-        .filter {
-            // 检查是否匹配模式
-            val nameMatches = when (it) {
-                is ProjectViewNode -> it.virtualFile?.name ?: it.name
-                else -> it.name
-            }.caseInsensitive().let { name ->
-                state.patterns
-                    .caseInsensitive()
-                    .split(' ')
-                    .filter { pattern -> pattern.isNotEmpty() }
-                    .any { pattern -> matchesGlobPattern(pattern, name) }
-            }
 
-            // 检查是否为被忽略的文件
-            val ignoredFileMatches = state.foldIgnoredFiles && isIgnoredFile(it)
-
-            // 只要满足其中一个条件就折叠
-            nameMatches || ignoredFileMatches
+    private fun String?.caseInsensitive() =
+        when {
+            this == null -> ""
+            state.caseInsensitive -> lowercase()
+            else -> this
         }
-
-    private fun String?.caseInsensitive() = when {
-        this == null -> ""
-        state.caseInsensitive -> lowercase()
-        else -> this
-    }
 
     private fun setupGitignoreListener() {
         try {
-            // 只有在用户启用自动索引管理时才监听
-            if (!state.enableAutoIndexManagement) return
+            // 使用内部disposable管理连接生命周期
+            val connection = project.messageBus.connect(disposable)
+            connection.subscribe(
+                VirtualFileManager.VFS_CHANGES,
+                object : BulkFileListener {
+                    override fun after(events: List<VFileEvent>) {
+                        if (!state.foldIgnoredFiles) return
 
-            val connection = project.messageBus.connect(project)
-            connection.subscribe(VirtualFileManager.VFS_CHANGES, object : BulkFileListener {
-                override fun after(events: List<VFileEvent>) {
-                    if (!state.foldIgnoredFiles || !state.enableAutoIndexManagement) return
+                        // 只监听.gitignore文件的变化
+                        val hasGitignoreChanges =
+                            events.any { event ->
+                                val file = event.file
+                                file != null && file.name == ".gitignore"
+                            }
 
-                    // 只监听.gitignore文件的变化
-                    val hasGitignoreChanges = events.any { event ->
-                        val file = event.file
-                        file != null && file.name == ".gitignore"
-                    }
-
-                    if (hasGitignoreChanges) {
-                        // 直接刷新项目视图（新的管理器已经有防抖机制）
-                        ApplicationManager.getApplication().invokeLater {
-                            projectView.currentProjectViewPane?.updateFromRoot(true)
+                        if (hasGitignoreChanges) {
+                            // 直接刷新项目视图（GitIgnoreIndexManager已经有防抖机制）
+                            refreshProjectView()
                         }
                     }
-                }
-            })
-        } catch (e: Exception) {
+                },
+            )
+        } catch (_: Exception) {
             // 如果监听器设置失败，不影响主要功能
         }
     }
@@ -182,42 +229,31 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
     }
 
     private fun isIgnoredFile(node: AbstractTreeNode<*>): Boolean {
-        // 使用增强的 GitIgnore 检测
+        // 简化的 GitIgnore 检测逻辑
         return when (node) {
             is ProjectViewNode -> {
                 val file = node.virtualFile
                 if (file != null) {
-                    // 优先使用 GitIgnore 管理器的检测结果
+                    // 优先使用自定义 GitIgnore 管理器的检测结果
                     gitIgnoreManager.isIgnored(file) ||
-                    // 备用：检查文件状态
-                    node.fileStatus == FileStatus.IGNORED ||
-                    // 检查是否被索引排除管理器排除
-                    indexExclusionManager.isExcluded(file)
+                        // 备用：使用 IntelliJ 内置的文件状态检查
+                        node.fileStatus == FileStatus.IGNORED
                 } else {
-                    // 如果没有虚拟文件，回退到简单检查
+                    // 如果没有虚拟文件，回退到文件状态检查
                     node.fileStatus == FileStatus.IGNORED
                 }
             }
             else -> {
-                // 对于其他类型的节点，使用简单检查
+                // 对于其他类型的节点，使用文件状态检查
                 node.fileStatus == FileStatus.IGNORED
             }
         }
     }
 
-    private fun matchesGlobPattern(pattern: String, name: String): Boolean {
+    private fun matchesGlobPattern(
+        pattern: String,
+        name: String,
+    ): Boolean {
         return PathUtils.matchesGlobPattern(pattern, name)
-    }
-
-    private fun setupIndexManagementCallbacks() {
-        // 当 GitIgnore 管理器检测到变化时，同步更新项目视图
-        gitIgnoreManager.addChangeCallback {
-            if (state.enableAutoIndexManagement) {
-                // 触发索引排除管理器更新
-                indexExclusionManager.refreshExclusions()
-                // 刷新项目视图
-                refreshProjectView()
-            }
-        }
     }
 }

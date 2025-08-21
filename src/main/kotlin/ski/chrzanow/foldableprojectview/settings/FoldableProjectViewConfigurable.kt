@@ -15,7 +15,6 @@ import ski.chrzanow.foldableprojectview.projectView.FoldableTreeStructureProvide
 import javax.swing.BorderFactory.createEmptyBorder
 
 class FoldableProjectViewConfigurable(private val project: Project) : SearchableConfigurable {
-
     private val settings = project.service<FoldableProjectSettings>()
     private val propertyGraph = PropertyGraph()
     private val foldingEnabledProperty = propertyGraph.lazyProperty { settings.foldingEnabled }
@@ -25,128 +24,123 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
     private val hideAllGroupsProperty = propertyGraph.lazyProperty { settings.hideAllGroups }
     private val caseInsensitiveProperty = propertyGraph.lazyProperty { settings.caseInsensitive }
     private val patternsProperty = propertyGraph.lazyProperty { settings.patterns ?: "" }
-    private val enableAutoIndexManagementProperty = propertyGraph.lazyProperty { settings.enableAutoIndexManagement }
 
-    private val settingsPanel = panel {
-        group(message("foldableProjectView.name")) {
-            row {
-                checkBox(message("foldableProjectView.settings.foldingEnabled"))
-                    .bindSelected(settings::foldingEnabled)
-                    .comment(message("foldableProjectView.settings.foldingEnabled.comment"))
-                    .onChanged { checkbox ->
-                        val enabled = checkbox.isSelected
-                        foldingEnabledProperty.set(enabled)
-                    }
+    private val settingsPanel =
+        panel {
+            group(message("foldableProjectView.name")) {
+                row {
+                    checkBox(message("foldableProjectView.settings.foldingEnabled"))
+                        .bindSelected(settings::foldingEnabled)
+                        .comment(message("foldableProjectView.settings.foldingEnabled.comment"))
+                        .onChanged { checkbox ->
+                            val enabled = checkbox.isSelected
+                            foldingEnabledProperty.set(enabled)
+                        }
+                }
+
+                row {
+                    checkBox(message("foldableProjectView.settings.foldDirectories"))
+                        .bindSelected(settings::foldDirectories)
+                        .comment(message("foldableProjectView.settings.foldDirectories.comment"))
+                        .enabledIf(foldingEnabledProperty)
+                        .onChanged { checkbox ->
+                            foldDirectoriesProperty.set(checkbox.isSelected)
+                        }
+                }
+
+                row {
+                    checkBox(message("foldableProjectView.settings.foldIgnoredFiles"))
+                        .bindSelected(settings::foldIgnoredFiles)
+                        .comment(message("foldableProjectView.settings.foldIgnoredFiles.comment"))
+                        .enabledIf(foldingEnabledProperty)
+                        .onChanged { checkbox ->
+                            foldIgnoredFilesProperty.set(checkbox.isSelected)
+                        }
+                }
+
+                row {
+                    checkBox(message("foldableProjectView.settings.hideEmptyGroups"))
+                        .bindSelected(settings::hideEmptyGroups)
+                        .comment(message("foldableProjectView.settings.hideEmptyGroups.comment"))
+                        .enabledIf(foldingEnabledProperty)
+                        .onChanged { checkbox ->
+                            hideEmptyGroupsProperty.set(checkbox.isSelected)
+                        }
+                }
+
+                row {
+                    checkBox(message("foldableProjectView.settings.hideAllGroups"))
+                        .bindSelected(settings::hideAllGroups)
+                        .comment(message("foldableProjectView.settings.hideAllGroups.comment"))
+                        .enabledIf(foldingEnabledProperty)
+                        .onChanged { checkbox ->
+                            hideAllGroupsProperty.set(checkbox.isSelected)
+                        }
+
+                    contextHelp(
+                        message("foldableProjectView.settings.hideAllGroups.help.description"),
+                        message("foldableProjectView.settings.hideAllGroups.help"),
+                    )
+                }
+
+                row {
+                    checkBox(message("foldableProjectView.settings.caseInsensitive"))
+                        .bindSelected(settings::caseInsensitive)
+                        .comment(message("foldableProjectView.settings.caseInsensitive.comment"))
+                        .enabledIf(foldingEnabledProperty)
+                        .onChanged { checkbox ->
+                            caseInsensitiveProperty.set(checkbox.isSelected)
+                        }
+                }
             }
 
-            row {
-                checkBox(message("foldableProjectView.settings.foldDirectories"))
-                    .bindSelected(settings::foldDirectories)
-                    .comment(message("foldableProjectView.settings.foldDirectories.comment"))
-                    .enabledIf(foldingEnabledProperty)
-                    .onChanged { checkbox ->
-                        foldDirectoriesProperty.set(checkbox.isSelected)
-                    }
-            }
-
-            row {
-                checkBox(message("foldableProjectView.settings.foldIgnoredFiles"))
-                    .bindSelected(settings::foldIgnoredFiles)
-                    .comment(message("foldableProjectView.settings.foldIgnoredFiles.comment"))
-                    .enabledIf(foldingEnabledProperty)
-                    .onChanged { checkbox ->
-                        foldIgnoredFilesProperty.set(checkbox.isSelected)
-                    }
-            }
-
-            row {
-                checkBox(message("foldableProjectView.settings.hideEmptyGroups"))
-                    .bindSelected(settings::hideEmptyGroups)
-                    .comment(message("foldableProjectView.settings.hideEmptyGroups.comment"))
-                    .enabledIf(foldingEnabledProperty)
-                    .onChanged { checkbox ->
-                        hideEmptyGroupsProperty.set(checkbox.isSelected)
-                    }
-            }
-
-            row {
-                checkBox(message("foldableProjectView.settings.hideAllGroups"))
-                    .bindSelected(settings::hideAllGroups)
-                    .comment(message("foldableProjectView.settings.hideAllGroups.comment"))
-                    .enabledIf(foldingEnabledProperty)
-                    .onChanged { checkbox ->
-                        hideAllGroupsProperty.set(checkbox.isSelected)
-                    }
-
-                contextHelp(
-                    message("foldableProjectView.settings.hideAllGroups.help.description"),
-                    message("foldableProjectView.settings.hideAllGroups.help")
-                )
-            }
-
-            row {
-                checkBox(message("foldableProjectView.settings.enableAutoIndexManagement"))
-                    .bindSelected(settings::enableAutoIndexManagement)
-                    .comment(message("foldableProjectView.settings.enableAutoIndexManagement.comment"))
-                    .enabledIf(foldingEnabledProperty)
-                    .onChanged { checkbox ->
-                        enableAutoIndexManagementProperty.set(checkbox.isSelected)
-                    }
-            }
-
-            row {
-                checkBox(message("foldableProjectView.settings.caseInsensitive"))
-                    .bindSelected(settings::caseInsensitive)
-                    .comment(message("foldableProjectView.settings.caseInsensitive.comment"))
-                    .enabledIf(foldingEnabledProperty)
-                    .onChanged { checkbox ->
-                        caseInsensitiveProperty.set(checkbox.isSelected)
-                    }
-            }
-        }
-
-        group(message("foldableProjectView.settings.foldingRules")) {
-            row {
-                expandableTextField()
-                    .bindText({ settings.patterns ?: "" }, { settings.patterns = it })
-                    .comment(message("foldableProjectView.settings.patterns.comment"))
-                    .resizableColumn()
-                    .applyToComponent {
-                        emptyText.text = message("foldableProjectView.settings.patterns")
-                    }
-                    .enabledIf(foldingEnabledProperty)
-                    .onChanged { textField ->
-                        patternsProperty.set(textField.text)
-                    }
+            group(message("foldableProjectView.settings.foldingRules")) {
+                row {
+                    expandableTextField()
+                        .bindText({ settings.patterns ?: "" }, { settings.patterns = it })
+                        .comment(message("foldableProjectView.settings.patterns.comment"))
+                        .resizableColumn()
+                        .applyToComponent {
+                            emptyText.text = message("foldableProjectView.settings.patterns")
+                        }
+                        .enabledIf(foldingEnabledProperty)
+                        .onChanged { textField ->
+                            patternsProperty.set(textField.text)
+                        }
+                }
             }
         }
-    }
     private val projectView by lazy {
         object : ProjectViewPane(project) {
             override fun enableDnD() = Unit
 
-            override fun createStructure() = object : AbstractProjectTreeStructure(project) {
-                override fun getProviders() = try {
-                    listOf(FoldableTreeStructureProvider(project).apply {
-                        propertyGraph.afterPropagation {
-                            updateFromRoot(true)
+            override fun createStructure() =
+                object : AbstractProjectTreeStructure(project) {
+                    override fun getProviders() =
+                        try {
+                            listOf(
+                                FoldableTreeStructureProvider(project).apply {
+                                    propertyGraph.afterPropagation {
+                                        updateFromRoot(true)
+                                    }
+                                    withState(
+                                        FoldableProjectState.fromGraphProperties(
+                                            foldingEnabledProperty,
+                                            foldDirectoriesProperty,
+                                            foldIgnoredFilesProperty,
+                                            hideEmptyGroupsProperty,
+                                            hideAllGroupsProperty,
+                                            caseInsensitiveProperty,
+                                            patternsProperty,
+                                        ),
+                                    )
+                                },
+                            )
+                        } catch (_: Exception) {
+                            // Return empty list if provider creation fails (e.g., in headless environment)
+                            emptyList()
                         }
-                        withState(FoldableProjectState.fromGraphProperties(
-                            foldingEnabledProperty,
-                            foldDirectoriesProperty,
-                            foldIgnoredFilesProperty,
-                            hideEmptyGroupsProperty,
-                            hideAllGroupsProperty,
-                            caseInsensitiveProperty,
-                            enableAutoIndexManagementProperty,
-                            patternsProperty,
-                        ))
-                    })
-                } catch (_: Exception) {
-                    // Return empty list if provider creation fails (e.g., in headless environment)
-                    emptyList()
                 }
-            }
         }
     }
 
@@ -158,15 +152,18 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
 
     override fun getDisplayName() = message("foldableProjectView.name")
 
-    override fun createComponent() = OnePixelSplitter(.3f).apply {
-        firstComponent = settingsPanel.apply {
-            border = createEmptyBorder(10, 10, 10, 30)
+    override fun createComponent() =
+        OnePixelSplitter(.3f).apply {
+            firstComponent =
+                settingsPanel.apply {
+                    border = createEmptyBorder(10, 10, 10, 30)
+                }
+            secondComponent =
+                projectView.createComponent().apply {
+                    border = createEmptyBorder()
+                }
+            TreeUtil.promiseExpand(projectView.tree, 2)
         }
-        secondComponent = projectView.createComponent().apply {
-            border = createEmptyBorder()
-        }
-        TreeUtil.promiseExpand(projectView.tree, 2)
-    }
 
     override fun isModified() = settingsPanel.isModified()
 

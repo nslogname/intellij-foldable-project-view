@@ -1,5 +1,7 @@
 .gradle
 .idea
 build
+.claude
+logs
 .fastRequest
 .intellijPlatform
