@@ -3,7 +3,6 @@ package ski.chrzanow.foldableprojectview.gitignore
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
-import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
@@ -12,11 +11,9 @@ import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.BulkFileListener
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.util.indexing.FileBasedIndex
-import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettings
 import ski.chrzanow.foldableprojectview.utils.LRUCache
 import ski.chrzanow.foldableprojectview.utils.PathUtils
 import ski.chrzanow.foldableprojectview.utils.PerformanceMonitor
-import java.util.ArrayDeque
 import java.util.Timer
 import java.util.TimerTask
 import java.util.concurrent.ConcurrentHashMap
@@ -41,16 +38,6 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
 
     // 使用 LRU 缓存文件忽略状态，避免内存无限增长
     private val ignoredPathsCache = LRUCache<String, Boolean>(maxSize = 5000)
-
-    // 项目文件索引
-    private val projectFileIndex: ProjectFileIndex by lazy {
-        ProjectFileIndex.getInstance(project)
-    }
-
-    // 项目设置
-    private val settings: FoldableProjectSettings by lazy {
-        project.service<FoldableProjectSettings>()
-    }
 
     // 文件监听器连接，用于清理
     private var fileListenerConnection: com.intellij.util.messages.MessageBusConnection? = null
@@ -91,16 +78,15 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
     }
 
     /**
-     * 批量重新索引文件
-     * 优化版本：批量处理，减少单个文件操作开销
+     * 异步批量重新索引文件（后台线程安全版本）
      */
-    fun reindexFiles(files: Collection<VirtualFile>) {
+    private fun reindexFilesAsync(files: Collection<VirtualFile>) {
         if (files.isEmpty()) return
 
-        PerformanceMonitor.measureTime("reindexFiles", "count=${files.size}") {
-            ApplicationManager.getApplication().runWriteAction {
+        PerformanceMonitor.measureTime("reindexFilesAsync", "count=${files.size}") {
+            ApplicationManager.getApplication().executeOnPooledThread {
                 try {
-                    // 批量清除缓存
+                    // 在后台线程中，先准备数据
                     val pathsToRemove =
                         files.mapNotNull { file ->
                             try {
@@ -111,20 +97,33 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
                             }
                         }
 
-                    // 批量移除缓存项
-                    pathsToRemove.forEach { path ->
-                        ignoredPathsCache.remove(path)
-                    }
-
-                    // 批量重新索引
                     val validFiles = files.filter { it.isValid }
-                    validFiles.forEach { file ->
-                        FileBasedIndex.getInstance().requestReindex(file)
-                    }
 
-                    LOG.info("Batch reindexed ${validFiles.size} files (${pathsToRemove.size} cache entries cleared)")
+                    // 然后在EDT上执行写操作
+                    ApplicationManager.getApplication().invokeLater {
+                        ApplicationManager.getApplication().runWriteAction {
+                            try {
+                                // 批量移除缓存项
+                                pathsToRemove.forEach { path ->
+                                    ignoredPathsCache.remove(path)
+                                }
+
+                                // 批量重新索引
+                                validFiles.forEach { file ->
+                                    FileBasedIndex.getInstance().requestReindex(file)
+                                }
+
+                                LOG.info(
+                                    "Async batch reindexed ${validFiles.size} files " +
+                                        "(${pathsToRemove.size} cache entries cleared)",
+                                )
+                            } catch (e: Exception) {
+                                LOG.warn("Failed to async batch reindex files", e)
+                            }
+                        }
+                    }
                 } catch (e: Exception) {
-                    LOG.warn("Failed to batch reindex files", e)
+                    LOG.warn("Failed to prepare async reindex", e)
                 }
             }
         }
@@ -181,17 +180,18 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
                     // 重新加载这个 .gitignore 文件
                     loadGitignoreFile(file)
 
-                    // 收集受影响的文件
+                    // 智能收集受影响的文件
                     val directory = file.parent
                     if (directory != null) {
-                        collectAffectedFiles(directory, affectedFiles)
+                        // 只收集当前目录及其直接子目录的文件，避免过度遍历
+                        collectAffectedFilesLimited(directory, affectedFiles)
                     }
                 }
             }
 
-            // 重新索引受影响的文件（包含缓存清理）
+            // 异步重新索引受影响的文件，避免阻塞UI线程
             if (affectedFiles.isNotEmpty()) {
-                reindexFiles(affectedFiles)
+                reindexFilesAsync(affectedFiles)
             }
         }
     }
@@ -212,19 +212,30 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
         directory: VirtualFile,
         callback: (VirtualFile) -> Unit,
     ) {
-        directory.children?.forEach { child ->
-            if (child.name == ".gitignore" && !child.isDirectory) {
-                callback(child)
-            } else if (child.isDirectory) {
-                findGitignoreFiles(child, callback)
+        try {
+            // 使用ProjectFileIndex避免直接调用children属性
+            val fileIndex = ProjectFileIndex.getInstance(project)
+
+            fileIndex.iterateContentUnderDirectory(directory) { file ->
+                try {
+                    if (file.name == ".gitignore" && !file.isDirectory) {
+                        callback(file)
+                    }
+                    true // 继续迭代
+                } catch (e: Exception) {
+                    LOG.debug("Error processing file: ${file.path}", e)
+                    true // 继续迭代其他文件
+                }
             }
+        } catch (e: Exception) {
+            LOG.warn("Failed to find .gitignore files in directory: ${directory.path}", e)
         }
     }
 
     private fun loadGitignoreFile(gitignoreFile: VirtualFile) {
         try {
             val content = String(gitignoreFile.contentsToByteArray(), Charsets.UTF_8)
-            val rules = parseGitignoreContent(content, gitignoreFile.parent)
+            val rules = parseGitignoreContent(content)
             gitignoreRules[gitignoreFile] = rules
 
             LOG.info("Loaded .gitignore with ${rules.size} rules: ${gitignoreFile.path}")
@@ -233,16 +244,13 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
         }
     }
 
-    private fun parseGitignoreContent(
-        content: String,
-        baseDirectory: VirtualFile,
-    ): List<GitIgnoreRule> {
+    private fun parseGitignoreContent(content: String): List<GitIgnoreRule> {
         val rules = mutableListOf<GitIgnoreRule>()
 
         content.lines().forEach { line ->
             val trimmed = line.trim()
             if (trimmed.isNotEmpty() && !trimmed.startsWith("#")) {
-                val rule = GitIgnoreRule.parse(trimmed, baseDirectory)
+                val rule = GitIgnoreRule.parse(trimmed)
                 if (rule != null) {
                     rules.add(rule)
                 }
@@ -292,22 +300,38 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
         }
     }
 
-    private fun collectAffectedFiles(
+    /**
+     * 轻量级文件收集 - 只收集当前目录和直接子目录
+     */
+    private fun collectAffectedFilesLimited(
         directory: VirtualFile,
         result: MutableSet<VirtualFile>,
     ) {
-        // 使用迭代而不是递归，避免深层目录结构导致栈溢出
-        val directoriesToProcess = ArrayDeque<VirtualFile>()
-        directoriesToProcess.add(directory)
+        // 完全避免调用children属性，减少I/O操作
+        // 简化策略：只添加目录本身和使用ProjectFileIndex
+        result.add(directory)
 
-        while (directoriesToProcess.isNotEmpty()) {
-            val currentDir = directoriesToProcess.removeFirst()
-            currentDir.children?.forEach { child ->
-                result.add(child)
-                if (child.isDirectory) {
-                    directoriesToProcess.add(child)
+        try {
+            // 使用ProjectFileIndex更高效地遍历文件，避免直接I/O
+            val fileIndex = ProjectFileIndex.getInstance(project)
+            var fileCount = 0
+            val maxFiles = 100 // 严格限制数量
+
+            fileIndex.iterateContentUnderDirectory(directory) { file ->
+                if (fileCount < maxFiles && file.parent == directory) {
+                    // 只添加直接子文件，不深入子目录
+                    result.add(file)
+                    fileCount++
+                    true // 继续迭代
+                } else if (fileCount >= maxFiles) {
+                    false // 达到限制，停止迭代
+                } else {
+                    true // 跳过深层文件，继续迭代
                 }
             }
+        } catch (e: Exception) {
+            LOG.debug("Failed to iterate directory content: ${directory.path}", e)
+            // 发生错误时，目录本身已经添加了
         }
     }
 }
@@ -316,17 +340,12 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
  * GitIgnore 规则类
  */
 data class GitIgnoreRule(
-    val pattern: String,
     val isNegation: Boolean,
     val isDirectory: Boolean,
-    val baseDirectory: VirtualFile,
     private val regex: Pattern,
 ) {
     companion object {
-        fun parse(
-            line: String,
-            baseDirectory: VirtualFile,
-        ): GitIgnoreRule? {
+        fun parse(line: String): GitIgnoreRule? {
             var pattern = line.trim()
             if (pattern.isEmpty()) return null
 
@@ -342,7 +361,7 @@ data class GitIgnoreRule(
 
             val regex = convertToRegex(pattern)
 
-            return GitIgnoreRule(pattern, isNegation, isDirectory, baseDirectory, regex)
+            return GitIgnoreRule(isNegation, isDirectory, regex)
         }
 
         private fun convertToRegex(pattern: String): Pattern {
