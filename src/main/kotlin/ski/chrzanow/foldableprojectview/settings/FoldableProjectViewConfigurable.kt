@@ -23,6 +23,7 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
     private val hideEmptyGroupsProperty = propertyGraph.lazyProperty { settings.hideEmptyGroups }
     private val hideAllGroupsProperty = propertyGraph.lazyProperty { settings.hideAllGroups }
     private val caseInsensitiveProperty = propertyGraph.lazyProperty { settings.caseInsensitive }
+    private val foldInAllDirectoriesProperty = propertyGraph.lazyProperty { settings.foldInAllDirectories }
     private val patternsProperty = propertyGraph.lazyProperty { settings.patterns ?: "" }
 
     private val settingsPanel =
@@ -92,6 +93,16 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
                             caseInsensitiveProperty.set(checkbox.isSelected)
                         }
                 }
+
+                row {
+                    checkBox("在所有目录中折叠")
+                        .bindSelected(settings::foldInAllDirectories)
+                        .comment("启用后，将在所有目录（不仅是模块根目录）中折叠文件。适用于子项目或子目录。")
+                        .enabledIf(foldingEnabledProperty)
+                        .onChanged { checkbox ->
+                            foldInAllDirectoriesProperty.set(checkbox.isSelected)
+                        }
+                }
             }
 
             group(message("foldableProjectView.settings.foldingRules")) {
@@ -131,6 +142,7 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
                                             hideEmptyGroupsProperty,
                                             hideAllGroupsProperty,
                                             caseInsensitiveProperty,
+                                            foldInAllDirectoriesProperty,
                                             patternsProperty,
                                         ),
                                     )

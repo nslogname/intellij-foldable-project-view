@@ -33,8 +33,14 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
         }
     }
 
-    // 缓存已解析的 .gitignore 规则
+    // 缓存已解析的 .gitignore 规则（项目内的 .gitignore 文件）
     private val gitignoreRules = ConcurrentHashMap<VirtualFile, List<GitIgnoreRule>>()
+
+    // .git/info/exclude 规则（优先级高于 .gitignore）
+    private var gitInfoExcludeRules: List<GitIgnoreRule> = emptyList()
+
+    // 全局 gitignore 规则（优先级最低）
+    private var globalGitignoreRules: List<GitIgnoreRule> = emptyList()
 
     // 使用 LRU 缓存文件忽略状态，避免内存无限增长
     private val ignoredPathsCache = LRUCache<String, Boolean>(maxSize = 5000)
@@ -50,6 +56,8 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
     init {
         setupFileListener()
         loadAllGitignoreFiles()
+        loadGitInfoExclude()
+        loadGlobalGitignore()
         // 项目级服务会自动处理生命周期，无需手动注册Disposer
     }
 
@@ -180,19 +188,24 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
                     // 重新加载这个 .gitignore 文件
                     loadGitignoreFile(file)
 
-                    // 智能收集受影响的文件
-                    val directory = file.parent
-                    if (directory != null) {
-                        // 只收集当前目录及其直接子目录的文件，避免过度遍历
-                        collectAffectedFilesLimited(directory, affectedFiles)
-                    }
+                    // 清空整个缓存，确保一致性
+                    ignoredPathsCache.clear()
                 }
             }
 
-            // 异步重新索引受影响的文件，避免阻塞UI线程
-            if (affectedFiles.isNotEmpty()) {
-                reindexFilesAsync(affectedFiles)
-            }
+            // 通知监听器 gitignore 已变化
+            notifyGitignoreChanged()
+        }
+    }
+
+    /**
+     * 通知监听器 gitignore 已变化
+     */
+    private fun notifyGitignoreChanged() {
+        ApplicationManager.getApplication().invokeLater {
+            project.messageBus
+                .syncPublisher(GitIgnoreChangeListener.TOPIC)
+                .gitignoreChanged()
         }
     }
 
@@ -260,19 +273,150 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
         return rules
     }
 
+    /**
+     * 加载 .git/info/exclude 文件
+     */
+    private fun loadGitInfoExclude() {
+        try {
+            val projectBasePath = project.basePath ?: return
+            val excludeFile =
+                VirtualFileManager.getInstance()
+                    .findFileByUrl("file://$projectBasePath/.git/info/exclude")
+
+            if (excludeFile != null && excludeFile.exists() && !excludeFile.isDirectory) {
+                val content = String(excludeFile.contentsToByteArray(), Charsets.UTF_8)
+                gitInfoExcludeRules = parseGitignoreContent(content)
+                LOG.info("Loaded .git/info/exclude with ${gitInfoExcludeRules.size} rules")
+            }
+        } catch (e: Exception) {
+            LOG.warn("Failed to load .git/info/exclude", e)
+        }
+    }
+
+    /**
+     * 加载全局 gitignore 配置文件
+     * 按照 Git 的查找顺序：
+     * 1. core.excludesFile 配置
+     * 2. ~/.config/git/ignore
+     * 3. ~/.gitignore_global
+     */
+    private fun loadGlobalGitignore() {
+        try {
+            val globalGitignorePath = findGlobalGitignorePath()
+            if (globalGitignorePath != null) {
+                val globalFile =
+                    VirtualFileManager.getInstance()
+                        .findFileByUrl("file://$globalGitignorePath")
+
+                if (globalFile != null && globalFile.exists() && !globalFile.isDirectory) {
+                    val content = String(globalFile.contentsToByteArray(), Charsets.UTF_8)
+                    globalGitignoreRules = parseGitignoreContent(content)
+                    LOG.info("Loaded global gitignore with ${globalGitignoreRules.size} rules: $globalGitignorePath")
+                }
+            }
+        } catch (e: Exception) {
+            LOG.warn("Failed to load global gitignore", e)
+        }
+    }
+
+    /**
+     * 查找全局 gitignore 文件路径
+     */
+    private fun findGlobalGitignorePath(): String? {
+        try {
+            val homeDir = System.getProperty("user.home") ?: return null
+
+            // 1. 尝试从 git config 读取 core.excludesFile
+            val gitConfigPath = getGitConfigExcludesFile()
+            if (gitConfigPath != null) {
+                return gitConfigPath
+            }
+
+            // 2. 尝试 ~/.config/git/ignore
+            val xdgConfigPath = "$homeDir/.config/git/ignore"
+            if (java.io.File(xdgConfigPath).exists()) {
+                return xdgConfigPath
+            }
+
+            // 3. 尝试 ~/.gitignore_global
+            val globalPath = "$homeDir/.gitignore_global"
+            if (java.io.File(globalPath).exists()) {
+                return globalPath
+            }
+
+            return null
+        } catch (e: Exception) {
+            LOG.debug("Failed to find global gitignore path", e)
+            return null
+        }
+    }
+
+    /**
+     * 从 git config 读取 core.excludesFile 配置
+     */
+    private fun getGitConfigExcludesFile(): String? {
+        try {
+            val process = Runtime.getRuntime().exec(arrayOf("git", "config", "--get", "core.excludesfile"))
+            val output = process.inputStream.bufferedReader().readText().trim()
+            process.waitFor()
+
+            if (output.isNotEmpty()) {
+                // 处理 ~ 路径
+                val expandedPath = if (output.startsWith("~")) {
+                    val homeDir = System.getProperty("user.home")
+                    output.replaceFirst("~", homeDir)
+                } else {
+                    output
+                }
+                return expandedPath
+            }
+        } catch (e: Exception) {
+            LOG.debug("Failed to read git config core.excludesfile", e)
+        }
+        return null
+    }
+
     private fun checkIgnoreRules(
         file: VirtualFile,
         relativePath: String,
     ): Boolean {
-        // 检查所有适用的 .gitignore 规则
-        for (rules in gitignoreRules.values) {
+        // Git 规则优先级（从低到高）：
+        // 1. 全局 gitignore (最低优先级)
+        // 2. .gitignore 文件
+        // 3. .git/info/exclude (最高优先级)
+        var lastMatchResult: Boolean? = null
+
+        // 1. 检查全局 gitignore 规则
+        for (rule in globalGitignoreRules) {
+            if (rule.matches(file, relativePath, "")) {
+                lastMatchResult = !rule.isNegation
+            }
+        }
+
+        // 2. 检查项目内的 .gitignore 规则
+        for ((gitignoreFile, rules) in gitignoreRules) {
+            val gitignoreDir = gitignoreFile.parent ?: continue
+            val gitignorePath = PathUtils.getRelativePath(gitignoreDir, project) ?: ""
+
+            if (!relativePath.startsWith(gitignorePath) && gitignorePath.isNotEmpty()) {
+                continue
+            }
+
             for (rule in rules) {
-                if (rule.matches(file, relativePath)) {
-                    return !rule.isNegation // 如果是否定规则，则不忽略
+                if (rule.matches(file, relativePath, gitignorePath)) {
+                    lastMatchResult = !rule.isNegation
                 }
             }
         }
-        return false
+
+        // 3. 检查 .git/info/exclude 规则（最高优先级）
+        for (rule in gitInfoExcludeRules) {
+            if (rule.matches(file, relativePath, "")) {
+                lastMatchResult = !rule.isNegation
+            }
+        }
+
+        return lastMatchResult ?: false
     }
 
     /**
@@ -291,6 +435,8 @@ class GitIgnoreIndexManager(private val project: Project) : Disposable {
             // 清理缓存
             ignoredPathsCache.clear()
             gitignoreRules.clear()
+            gitInfoExcludeRules = emptyList()
+            globalGitignoreRules = emptyList()
 
             // 打印性能统计
             PerformanceMonitor.printStats()
@@ -365,27 +511,42 @@ data class GitIgnoreRule(
         }
 
         private fun convertToRegex(pattern: String): Pattern {
-            var regex =
-                pattern
-                    .replace(".", "\\.")
-                    .replace("*", ".*")
-                    .replace("?", ".")
-                    .replace("[", "\\[")
-                    .replace("]", "\\]")
+            var regex = pattern
 
-            // 处理 ** 通配符
-            regex = regex.replace("\\.\\*\\.\\*", ".*")
+            // 1. 先转义特殊字符（除了 * ? / 这些 glob 通配符）
+            regex = regex
+                .replace("\\", "\\\\")
+                .replace(".", "\\.")
+                .replace("+", "\\+")
+                .replace("^", "\\^")
+                .replace("$", "\\$")
+                .replace("(", "\\(")
+                .replace(")", "\\)")
+                .replace("{", "\\{")
+                .replace("}", "\\}")
+                .replace("[", "\\[")
+                .replace("]", "\\]")
+                .replace("|", "\\|")
 
-            // 如果不以 / 开头，则匹配任何位置
-            regex =
-                if (!regex.startsWith("/")) {
-                    ".*$regex"
-                } else {
-                    regex.substring(1) // 移除开头的 /
-                }
+            // 2. 处理 ** 通配符（匹配任意层级目录）
+            // 必须在处理单个 * 之前处理
+            regex = regex.replace("**/", "(?:.*/)?") // **/foo 匹配 foo 或 any/path/foo
+            regex = regex.replace("/**", "(?:/.*)?") // foo/** 匹配 foo 或 foo/any/path
 
-            // 添加结尾匹配
-            regex = "^$regex$"
+            // 3. 处理单个 * 通配符（匹配除 / 外的任意字符）
+            regex = regex.replace("*", "[^/]*")
+
+            // 4. 处理 ? 通配符（匹配除 / 外的单个字符）
+            regex = regex.replace("?", "[^/]")
+
+            // 5. 处理路径匹配规则
+            regex = if (regex.startsWith("/")) {
+                // 以 / 开头：只匹配项目根目录
+                "^${regex.substring(1)}$"
+            } else {
+                // 不以 / 开头：匹配任何位置
+                "(?:^|.*/)" + regex + "$"
+            }
 
             return Pattern.compile(regex)
         }
@@ -394,12 +555,25 @@ data class GitIgnoreRule(
     fun matches(
         file: VirtualFile,
         relativePath: String,
+        gitignorePath: String = "",
     ): Boolean {
         // 如果规则指定了目录，但文件不是目录，则不匹配
         if (isDirectory && !file.isDirectory) {
             return false
         }
 
-        return regex.matcher(relativePath).matches()
+        // 计算相对于 .gitignore 文件所在目录的路径
+        val pathToMatch = if (gitignorePath.isEmpty()) {
+            relativePath
+        } else {
+            // 移除 gitignore 目录前缀
+            if (relativePath.startsWith(gitignorePath)) {
+                relativePath.substring(gitignorePath.length).trimStart('/')
+            } else {
+                relativePath
+            }
+        }
+
+        return regex.matcher(pathToMatch).matches()
     }
 }

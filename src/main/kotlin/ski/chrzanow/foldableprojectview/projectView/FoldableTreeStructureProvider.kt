@@ -14,18 +14,17 @@ import com.intellij.openapi.module.ModuleUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.guessModuleDir
 import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.vcs.FileStatus
 import com.intellij.openapi.vcs.FileStatusListener
 import com.intellij.openapi.vcs.FileStatusManager
-import com.intellij.openapi.vfs.VirtualFileManager
-import com.intellij.openapi.vfs.newvfs.BulkFileListener
-import com.intellij.openapi.vfs.newvfs.events.VFileEvent
+import ski.chrzanow.foldableprojectview.gitignore.GitIgnoreChangeListener
 import ski.chrzanow.foldableprojectview.gitignore.GitIgnoreIndexManager
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettings
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettingsListener
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectState
 import ski.chrzanow.foldableprojectview.utils.PathUtils
 import ski.chrzanow.foldableprojectview.utils.PerformanceMonitor
+import java.util.Timer
+import java.util.TimerTask
 
 class FoldableTreeStructureProvider(private val project: Project) : TreeStructureProvider {
     private val settings: FoldableProjectSettings by lazy {
@@ -40,10 +39,17 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         GitIgnoreIndexManager.getInstance(project)
     }
 
+    // 防抖机制 - 用于 FileStatusListener
+    private val debounceTimer = Timer("FoldableProjectViewDebounce", true)
+    private var debounceTask: TimerTask? = null
+    private val debounceDelayMs = 1000L // 延迟1000ms，等待VCS状态稳定
+
     // 内部Disposable用于管理资源，注册到项目级服务
     private val disposable =
         Disposable {
-            // 资源清理会自动处理
+            // 取消防抖任务
+            debounceTask?.cancel()
+            debounceTimer.cancel()
         }.also {
             // 注册到GitIgnoreIndexManager服务，而不是project
             Disposer.register(gitIgnoreManager, it)
@@ -72,8 +78,8 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                     override fun fileStatusesChanged() {
                         try {
                             if (settings.foldIgnoredFiles) {
-                                // 直接刷新项目视图
-                                refreshProjectView()
+                                // 使用防抖机制，避免频繁刷新
+                                debouncedRefreshProjectView()
                             }
                         } catch (_: Exception) {
                             // Ignore errors during plugin reload
@@ -86,8 +92,23 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
             // Ignore FileStatusManager errors in headless environment
         }
 
-        // 监听.gitignore文件的变化
-        setupGitignoreListener()
+        try {
+            // 监听 GitIgnore 变化
+            project.messageBus
+                .connect(disposable)
+                .subscribe(
+                    GitIgnoreChangeListener.TOPIC,
+                    object : GitIgnoreChangeListener {
+                        override fun gitignoreChanged() {
+                            if (settings.foldIgnoredFiles) {
+                                refreshProjectView()
+                            }
+                        }
+                    },
+                )
+        } catch (_: Exception) {
+            // Ignore errors during plugin reload
+        }
     }
 
     override fun modify(
@@ -101,7 +122,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
             when {
                 !state.foldingEnabled -> children
                 parent !is PsiDirectoryNode -> children
-                !isModule(parent, project) -> children
+                !state.foldInAllDirectories && !isModule(parent, project) -> children
                 else -> {
                     val matched = children.match().toSet()
                     when {
@@ -192,35 +213,6 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
             else -> this
         }
 
-    private fun setupGitignoreListener() {
-        try {
-            // 使用内部disposable管理连接生命周期
-            val connection = project.messageBus.connect(disposable)
-            connection.subscribe(
-                VirtualFileManager.VFS_CHANGES,
-                object : BulkFileListener {
-                    override fun after(events: List<VFileEvent>) {
-                        if (!state.foldIgnoredFiles) return
-
-                        // 只监听.gitignore文件的变化
-                        val hasGitignoreChanges =
-                            events.any { event ->
-                                val file = event.file
-                                file != null && file.name == ".gitignore"
-                            }
-
-                        if (hasGitignoreChanges) {
-                            // 直接刷新项目视图（GitIgnoreIndexManager已经有防抖机制）
-                            refreshProjectView()
-                        }
-                    }
-                },
-            )
-        } catch (_: Exception) {
-            // 如果监听器设置失败，不影响主要功能
-        }
-    }
-
     private fun refreshProjectView() {
         // 直接刷新项目视图
         ApplicationManager.getApplication().invokeLater {
@@ -228,25 +220,31 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         }
     }
 
+    private fun debouncedRefreshProjectView() {
+        // 取消之前的防抖任务
+        debounceTask?.cancel()
+
+        // 创建新的防抖任务
+        debounceTask =
+            object : TimerTask() {
+                override fun run() {
+                    refreshProjectView()
+                }
+            }
+
+        // 延迟执行，等待VCS状态稳定
+        debounceTimer.schedule(debounceTask, debounceDelayMs)
+    }
+
     private fun isIgnoredFile(node: AbstractTreeNode<*>): Boolean {
-        // 简化的 GitIgnore 检测逻辑
+        // 完全依赖 GitIgnore 管理器，不使用 VCS FileStatus
+        // 这样可以避免 VCS 初始化时序问题导致的文件状态不稳定
         return when (node) {
             is ProjectViewNode -> {
                 val file = node.virtualFile
-                if (file != null) {
-                    // 优先使用自定义 GitIgnore 管理器的检测结果
-                    gitIgnoreManager.isIgnored(file) ||
-                        // 备用：使用 IntelliJ 内置的文件状态检查
-                        node.fileStatus == FileStatus.IGNORED
-                } else {
-                    // 如果没有虚拟文件，回退到文件状态检查
-                    node.fileStatus == FileStatus.IGNORED
-                }
+                file?.let { gitIgnoreManager.isIgnored(it) } ?: false
             }
-            else -> {
-                // 对于其他类型的节点，使用文件状态检查
-                node.fileStatus == FileStatus.IGNORED
-            }
+            else -> false
         }
     }
 

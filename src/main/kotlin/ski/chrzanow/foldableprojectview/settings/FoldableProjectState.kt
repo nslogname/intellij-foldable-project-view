@@ -9,6 +9,7 @@ interface FoldableProjectState {
     val hideEmptyGroups: Boolean
     val hideAllGroups: Boolean
     val caseInsensitive: Boolean
+    val foldInAllDirectories: Boolean
     val patterns: String?
 
     companion object {
@@ -19,6 +20,7 @@ interface FoldableProjectState {
             hideEmptyGroupsProperty: GraphProperty<Boolean>,
             hideAllGroupsProperty: GraphProperty<Boolean>,
             caseInsensitiveProperty: GraphProperty<Boolean>,
+            foldInAllDirectoriesProperty: GraphProperty<Boolean>,
             patternsProperty: GraphProperty<String>,
         ) = object : FoldableProjectState {
             override val foldingEnabled: Boolean get() = foldingEnabledProperty.get()
@@ -27,6 +29,7 @@ interface FoldableProjectState {
             override val hideEmptyGroups: Boolean get() = hideEmptyGroupsProperty.get()
             override val hideAllGroups: Boolean get() = hideAllGroupsProperty.get()
             override val caseInsensitive: Boolean get() = caseInsensitiveProperty.get()
+            override val foldInAllDirectories: Boolean get() = foldInAllDirectoriesProperty.get()
             override val patterns: String get() = patternsProperty.get()
         }
     }
