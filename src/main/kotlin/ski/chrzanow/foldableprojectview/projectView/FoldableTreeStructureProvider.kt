@@ -17,6 +17,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vcs.FileStatus
 import com.intellij.openapi.vcs.FileStatusListener
 import com.intellij.openapi.vcs.FileStatusManager
+import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.util.concurrency.AppExecutorUtil
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettings
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettingsListener
@@ -55,6 +56,11 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         IgnoreProviderRegistry.getInstance(project)
     }
 
+    // claimedFiles 缓存：foldInAllDirectories=true 时，存储整个项目中被根折叠组"认领"的所有匹配 VirtualFile。
+    // @Volatile 保证多线程可见；settings/VCS 变更时置 null 失效，下次 modify() 时懒重建。
+    @Volatile
+    private var claimedFiles: Set<VirtualFile>? = null
+
     // 防抖机制 - 使用 AtomicReference 保证 cancel-reschedule 原子性
     private val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
     private val debounceTaskRef = AtomicReference<ScheduledFuture<*>?>(null)
@@ -85,6 +91,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                     FoldableProjectSettingsListener.TOPIC,
                     object : FoldableProjectSettingsListener {
                         override fun settingsChanged(settings: FoldableProjectSettings) {
+                            claimedFiles = null
                             refreshProjectView()
                         }
                     },
@@ -99,7 +106,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                     override fun fileStatusesChanged() {
                         try {
                             if (settings.foldIgnoredFiles) {
-                                // 使用防抖机制，避免频繁刷新
+                                claimedFiles = null
                                 debouncedRefreshProjectView()
                             }
                         } catch (_: Exception) {
@@ -120,6 +127,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                     IgnoreRulesChangedListener.TOPIC,
                     IgnoreRulesChangedListener {
                         if (settings.foldIgnoredFiles) {
+                            claimedFiles = null
                             refreshProjectView()
                         }
                     },
@@ -137,12 +145,22 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         return PerformanceMonitor.measureTime("modify", "children=${children.size}") {
             val project = parent.project ?: return@measureTime children
             if (project.isDefault) return@measureTime children
-
             when {
                 !state.foldingEnabled -> children
+                // 折叠组内部节点：short-circuit，不做任何处理（避免 suppression 影响组内展开）
+                parent is FoldableProjectViewNode || parent is VirtualPathNode -> children
                 parent !is PsiDirectoryNode -> children
-                !state.foldInAllDirectories && !isModule(parent, project) -> children
+                state.foldInAllDirectories -> {
+                    val rootVf = parent.virtualFile ?: return@measureTime children
+                    if (isModule(parent, project)) {
+                        handleModuleRoot(rootVf, children, viewSettings, project)
+                    } else {
+                        suppressClaimedItems(children)
+                    }
+                }
+                !isModule(parent, project) -> children
                 else -> {
+                    // foldInAllDirectories=false：保持原有行为，仅处理模块根直接子节点
                     val matched = children.match().toSet()
                     when {
                         state.hideAllGroups -> children - matched
@@ -242,6 +260,42 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                 }
         }
 
+    /**
+     * foldInAllDirectories=true 且当前节点为模块根时：
+     * 构建 claimedFiles，从直接子节点中移除已认领项，创建含路径层级的根折叠组。
+     */
+    private fun handleModuleRoot(
+        rootVf: VirtualFile,
+        children: MutableCollection<AbstractTreeNode<*>>,
+        viewSettings: ViewSettings?,
+        project: Project,
+    ): Collection<AbstractTreeNode<*>> {
+        val claimed = ensureClaimedFiles(rootVf)
+        if (claimed.isEmpty() && state.hideEmptyGroups) return children
+        val claimedPaths = claimed.mapTo(hashSetOf()) { it.path }
+        val remaining = children.filter { node ->
+            (node as? ProjectViewNode<*>)?.virtualFile?.path !in claimedPaths
+        }
+        if (state.hideAllGroups) return remaining
+        if (claimed.isEmpty()) return remaining
+        return remaining + FoldableProjectViewNode(project, viewSettings, claimed, rootVf.path)
+    }
+
+    /**
+     * foldInAllDirectories=true 且当前节点为非根子目录时：
+     * 从子节点中移除已被根折叠组认领的项，不创建独立折叠组。
+     */
+    private fun suppressClaimedItems(
+        children: MutableCollection<AbstractTreeNode<*>>,
+    ): Collection<AbstractTreeNode<*>> {
+        val claimed = claimedFiles ?: return children
+        if (claimed.isEmpty()) return children
+        val claimedPaths = claimed.mapTo(hashSetOf()) { it.path }
+        return children.filter { node ->
+            (node as? ProjectViewNode<*>)?.virtualFile?.path !in claimedPaths
+        }
+    }
+
     private fun refreshProjectView() {
         ApplicationManager.getApplication().invokeLater {
             if (project.isDisposed) return@invokeLater
@@ -265,6 +319,39 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
             else -> false
         }
     }
+
+    /**
+     * 递归扫描 VirtualFile 树，收集所有匹配项到 result。
+     * 找到匹配项后不再递归其子树（匹配目录展开后自然显示内容）。
+     */
+    private fun collectAllMatched(dir: VirtualFile, patterns: List<String>, result: MutableSet<VirtualFile>) {
+        for (child in dir.children) {
+            val name = if (state.caseInsensitive) child.name.lowercase() else child.name
+            val nameMatches = patterns.isNotEmpty() && patterns.any { matchesGlobPattern(it, name) }
+            val ignoredMatches = state.foldIgnoredFiles && isIgnoredVirtualFile(child)
+            val canMatch = !child.isDirectory || state.foldDirectories
+            if (canMatch && (nameMatches || ignoredMatches)) {
+                result.add(child)
+            } else if (child.isDirectory) {
+                collectAllMatched(child, patterns, result)
+            }
+        }
+    }
+
+    private fun isIgnoredVirtualFile(vf: VirtualFile): Boolean =
+        ignoreRegistry.isIgnored(vf) ||
+            FileStatusManager.getInstance(project).getStatus(vf) == FileStatus.IGNORED
+
+    /**
+     * 确保 claimedFiles 缓存已构建（懒初始化），返回缓存值。
+     */
+    private fun ensureClaimedFiles(rootVf: VirtualFile): Set<VirtualFile> =
+        claimedFiles ?: run {
+            val result = linkedSetOf<VirtualFile>()
+            collectAllMatched(rootVf, getProcessedPatterns(), result)
+            claimedFiles = result
+            result
+        }
 
     private fun matchesGlobPattern(
         pattern: String,
