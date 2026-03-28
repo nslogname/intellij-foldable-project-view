@@ -4,28 +4,100 @@ import com.intellij.icons.AllIcons.General.CollapseComponent
 import com.intellij.ide.projectView.PresentationData
 import com.intellij.ide.projectView.ProjectViewNode
 import com.intellij.ide.projectView.ViewSettings
+import com.intellij.ide.projectView.impl.nodes.PsiDirectoryNode
+import com.intellij.ide.projectView.impl.nodes.PsiFileNode
 import com.intellij.ide.util.treeView.AbstractTreeNode
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.psi.PsiManager
 import com.intellij.ui.SimpleTextAttributes
 import ski.chrzanow.foldableprojectview.FoldableProjectViewBundle
 
-class FoldableProjectViewNode(
+class FoldableProjectViewNode private constructor(
     project: Project,
     settings: ViewSettings?,
-    private val children: Set<AbstractTreeNode<*>>,
+    private val hierarchyChildren: Collection<AbstractTreeNode<*>>,
+    private val totalCount: Int,
 ) : ProjectViewNode<String>(project, FoldableProjectViewBundle.message("foldableProjectView.name"), settings) {
+
+    companion object {
+        /**
+         * foldInAllDirectories=false 时使用：直接传入匹配的 AbstractTreeNode 集合。
+         */
+        operator fun invoke(
+            project: Project,
+            settings: ViewSettings?,
+            matchedNodes: Set<AbstractTreeNode<*>>,
+        ) = FoldableProjectViewNode(project, settings, matchedNodes, matchedNodes.size)
+
+        /**
+         * foldInAllDirectories=true 时使用：从 VirtualFile 集合构建路径层级。
+         */
+        operator fun invoke(
+            project: Project,
+            settings: ViewSettings?,
+            claimedFiles: Set<VirtualFile>,
+            moduleRootPath: String,
+        ) = FoldableProjectViewNode(
+            project,
+            settings,
+            buildHierarchy(project, claimedFiles, moduleRootPath, settings),
+            claimedFiles.size,
+        )
+
+        private fun buildHierarchy(
+            project: Project,
+            files: Set<VirtualFile>,
+            rootPath: String,
+            settings: ViewSettings?,
+        ): List<AbstractTreeNode<*>> {
+            val psiManager = PsiManager.getInstance(project)
+            // 按相对于 rootPath 的第一段路径分组
+            val bySegment = files.groupBy { vf ->
+                vf.path.removePrefix("$rootPath/").substringBefore('/')
+            }
+            return bySegment.mapNotNull { (segment, segFiles) ->
+                val directPath = "$rootPath/$segment"
+                val direct = segFiles.firstOrNull { it.path == directPath }
+                if (direct != null) {
+                    // 当前 segment 本身是匹配项 → 真实叶节点
+                    createLeafNode(psiManager, project, direct, settings)
+                } else {
+                    // 当前 segment 是中间目录 → 虚拟路径节点，递归构建子树
+                    val intermediateVf = LocalFileSystem.getInstance().findFileByPath(directPath)
+                        ?: return@mapNotNull null
+                    val subChildren = buildHierarchy(project, segFiles.toSet(), directPath, settings)
+                    if (subChildren.isEmpty()) null
+                    else VirtualPathNode(project, intermediateVf, settings, subChildren)
+                }
+            }
+        }
+
+        private fun createLeafNode(
+            psiManager: PsiManager,
+            project: Project,
+            vf: VirtualFile,
+            settings: ViewSettings?,
+        ): AbstractTreeNode<*>? =
+            if (vf.isDirectory) {
+                psiManager.findDirectory(vf)?.let { PsiDirectoryNode(project, it, settings) }
+            } else {
+                psiManager.findFile(vf)?.let { PsiFileNode(project, it, settings) }
+            }
+    }
+
     override fun update(presentation: PresentationData) {
         presentation.apply {
-            val text = FoldableProjectViewBundle.message("foldableProjectView.node", children.size)
-            val toolTip = children.mapNotNull { it.name }.joinToString(", ")
-            val textAttributes = SimpleTextAttributes.GRAY_SMALL_ATTRIBUTES
-            addText(ColoredFragment(text, toolTip, textAttributes))
+            val text = FoldableProjectViewBundle.message("foldableProjectView.node", totalCount)
+            val toolTip = hierarchyChildren.mapNotNull { it.name }.joinToString(", ")
+            addText(ColoredFragment(text, toolTip, SimpleTextAttributes.GRAY_SMALL_ATTRIBUTES))
             setIcon(CollapseComponent)
         }
     }
 
-    override fun getChildren() = children
+    override fun getChildren(): Collection<AbstractTreeNode<*>> = hierarchyChildren
 
-    override fun contains(file: VirtualFile) = children.any { it is ProjectViewNode && it.virtualFile == file }
+    override fun contains(file: VirtualFile): Boolean =
+        hierarchyChildren.any { it is ProjectViewNode<*> && it.contains(file) }
 }
