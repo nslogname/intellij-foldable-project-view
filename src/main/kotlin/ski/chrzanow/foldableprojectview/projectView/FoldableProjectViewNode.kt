@@ -52,12 +52,15 @@ class FoldableProjectViewNode private constructor(
             settings: ViewSettings?,
         ): List<AbstractTreeNode<*>> {
             val psiManager = PsiManager.getInstance(project)
-            // 按相对于 rootPath 的第一段路径分组
+            val prefix = "$rootPath/"
+            // 过滤掉路径不以当前 rootPath 开头的文件，防止 removePrefix 失败导致 segment=""
             val bySegment =
-                files.groupBy { vf ->
-                    vf.path.removePrefix("$rootPath/").substringBefore('/')
-                }
+                files
+                    .filter { vf -> vf.path.startsWith(prefix) }
+                    .groupBy { vf -> vf.path.removePrefix(prefix).substringBefore('/') }
             return bySegment.mapNotNull { (segment, segFiles) ->
+                // segment 为空说明路径处理异常，跳过
+                if (segment.isEmpty()) return@mapNotNull null
                 val directPath = "$rootPath/$segment"
                 val direct = segFiles.firstOrNull { it.path == directPath }
                 if (direct != null) {
@@ -83,12 +86,14 @@ class FoldableProjectViewNode private constructor(
             project: Project,
             vf: VirtualFile,
             settings: ViewSettings?,
-        ): AbstractTreeNode<*>? =
-            if (vf.isDirectory) {
+        ): AbstractTreeNode<*>? {
+            if (!vf.isValid) return null
+            return if (vf.isDirectory) {
                 psiManager.findDirectory(vf)?.let { PsiDirectoryNode(project, it, settings) }
             } else {
                 psiManager.findFile(vf)?.let { PsiFileNode(project, it, settings) }
             }
+        }
     }
 
     override fun update(presentation: PresentationData) {

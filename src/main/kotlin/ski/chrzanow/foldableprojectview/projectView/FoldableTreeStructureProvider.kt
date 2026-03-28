@@ -17,7 +17,14 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vcs.FileStatus
 import com.intellij.openapi.vcs.FileStatusListener
 import com.intellij.openapi.vcs.FileStatusManager
+import com.intellij.openapi.application.ReadAction
 import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent
+import com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent
+import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
 import com.intellij.util.concurrency.AppExecutorUtil
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettings
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettingsListener
@@ -57,9 +64,14 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
     }
 
     // claimedFiles 缓存：foldInAllDirectories=true 时，存储整个项目中被根折叠组"认领"的所有匹配 VirtualFile。
-    // @Volatile 保证多线程可见；settings/VCS 变更时置 null 失效，下次 modify() 时懒重建。
+    // @Volatile 保证多线程可见。VFS 结构事件发生时不立即清空，而是后台异步续期（stale-while-revalidate），
+    // 避免 modify() 同步阻塞 EDT；settings/VCS 变更时仍置 null 强制同步重建以保证即时响应。
     @Volatile
     private var claimedFiles: Set<VirtualFile>? = null
+
+    // 最近一次 handleModuleRoot 使用的根目录，供后台异步重建时使用
+    @Volatile
+    private var cachedModuleRootVf: VirtualFile? = null
 
     // 防抖机制 - 使用 AtomicReference 保证 cancel-reschedule 原子性
     private val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
@@ -129,6 +141,33 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                         if (settings.foldIgnoredFiles) {
                             claimedFiles = null
                             refreshProjectView()
+                        }
+                    },
+                )
+        } catch (_: Exception) {
+            // Ignore errors during plugin reload
+        }
+
+        try {
+            // 监听文件系统结构性变更（增/删/移动），后台异步续期 claimedFiles，
+            // 避免持有已删除文件的过时引用，同时不阻塞 modify()。
+            ApplicationManager.getApplication().messageBus
+                .connect(disposable)
+                .subscribe(
+                    VirtualFileManager.VFS_CHANGES,
+                    object : BulkFileListener {
+                        override fun after(events: List<VFileEvent>) {
+                            val projectPath = project.basePath ?: return
+                            val hasStructuralChange = events.any { event ->
+                                event.path.startsWith(projectPath) && (
+                                    event is VFileDeleteEvent ||
+                                    event is VFileCreateEvent ||
+                                    event is VFileMoveEvent
+                                )
+                            }
+                            if (hasStructuralChange) {
+                                scheduleAsyncRebuild()
+                            }
                         }
                     },
                 )
@@ -270,6 +309,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         viewSettings: ViewSettings?,
         project: Project,
     ): Collection<AbstractTreeNode<*>> {
+        cachedModuleRootVf = rootVf
         val claimed = ensureClaimedFiles(rootVf)
         if (claimed.isEmpty() && state.hideEmptyGroups) return children
         val claimedPaths = claimed.mapTo(hashSetOf()) { it.path }
@@ -294,6 +334,27 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         val claimedPaths = claimed.mapTo(hashSetOf()) { it.path }
         return children.filter { node ->
             (node as? ProjectViewNode<*>)?.virtualFile?.path !in claimedPaths
+        }
+    }
+
+    /**
+     * 在后台线程异步重建 claimedFiles（stale-while-revalidate）。
+     * 重建期间 modify() 继续使用旧缓存，invalid 的文件已被 createLeafNode 的 isValid 检查过滤，
+     * 因此不会引发异常也不会阻塞 EDT。重建完成后若数据有变化则触发防抖刷新。
+     */
+    private fun scheduleAsyncRebuild() {
+        val rootVf = cachedModuleRootVf?.takeIf { it.isValid } ?: return
+        AppExecutorUtil.getAppExecutorService().execute {
+            if (project.isDisposed) return@execute
+            ApplicationManager.getApplication().runReadAction {
+                val result = linkedSetOf<VirtualFile>()
+                collectAllMatched(rootVf, getProcessedPatterns(), result)
+                val previous = claimedFiles
+                claimedFiles = result
+                if (previous != result) {
+                    debouncedRefreshProjectView()
+                }
+            }
         }
     }
 
@@ -331,6 +392,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         result: MutableSet<VirtualFile>,
     ) {
         for (child in dir.children) {
+            if (!child.isValid) continue
             val name = if (state.caseInsensitive) child.name.lowercase() else child.name
             val nameMatches = patterns.isNotEmpty() && patterns.any { matchesGlobPattern(it, name) }
             val ignoredMatches = state.foldIgnoredFiles && isIgnoredVirtualFile(child)
