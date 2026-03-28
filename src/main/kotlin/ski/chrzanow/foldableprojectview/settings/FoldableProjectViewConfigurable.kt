@@ -2,11 +2,11 @@ package ski.chrzanow.foldableprojectview.settings
 
 import com.intellij.ide.projectView.impl.AbstractProjectTreeStructure
 import com.intellij.ide.projectView.impl.ProjectViewPane
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
 import com.intellij.openapi.observable.properties.PropertyGraph
 import com.intellij.openapi.options.SearchableConfigurable
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.ui.OnePixelSplitter
 import com.intellij.ui.dsl.builder.*
 import com.intellij.util.ui.tree.TreeUtil
@@ -26,7 +26,7 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
     private val foldInAllDirectoriesProperty = propertyGraph.lazyProperty { settings.foldInAllDirectories }
     private val patternsProperty = propertyGraph.lazyProperty { settings.patterns ?: "" }
 
-    private val settingsPanel =
+    private val settingsPanel by lazy {
         panel {
             group(message("foldableProjectView.name")) {
                 row {
@@ -121,40 +121,43 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
                 }
             }
         }
-    private val projectView by lazy {
-        object : ProjectViewPane(project) {
-            override fun enableDnD() = Unit
-
-            override fun createStructure() =
-                object : AbstractProjectTreeStructure(project) {
-                    override fun getProviders() =
-                        try {
-                            listOf(
-                                FoldableTreeStructureProvider(project).apply {
-                                    propertyGraph.afterPropagation {
-                                        updateFromRoot(true)
-                                    }
-                                    withState(
-                                        FoldableProjectState.fromGraphProperties(
-                                            foldingEnabledProperty,
-                                            foldDirectoriesProperty,
-                                            foldIgnoredFilesProperty,
-                                            hideEmptyGroupsProperty,
-                                            hideAllGroupsProperty,
-                                            caseInsensitiveProperty,
-                                            foldInAllDirectoriesProperty,
-                                            patternsProperty,
-                                        ),
-                                    )
-                                },
-                            )
-                        } catch (_: Exception) {
-                            // Return empty list if provider creation fails (e.g., in headless environment)
-                            emptyList()
-                        }
-                }
-        }
     }
+    private val projectViewLazy =
+        lazy {
+            object : ProjectViewPane(project) {
+                override fun enableDnD() = Unit
+
+                override fun createStructure() =
+                    object : AbstractProjectTreeStructure(project) {
+                        override fun getProviders() =
+                            try {
+                                listOf(
+                                    FoldableTreeStructureProvider(project).apply {
+                                        propertyGraph.afterPropagation {
+                                            updateFromRoot(true)
+                                        }
+                                        withState(
+                                            FoldableProjectState.fromGraphProperties(
+                                                foldingEnabledProperty,
+                                                foldDirectoriesProperty,
+                                                foldIgnoredFilesProperty,
+                                                hideEmptyGroupsProperty,
+                                                hideAllGroupsProperty,
+                                                caseInsensitiveProperty,
+                                                foldInAllDirectoriesProperty,
+                                                patternsProperty,
+                                            ),
+                                        )
+                                    },
+                                )
+                            } catch (_: Exception) {
+                                // Return empty list if provider creation fails (e.g., in headless environment)
+                                emptyList()
+                            }
+                    }
+            }
+        }
+    private val projectView by projectViewLazy
 
     companion object {
         const val ID = "ski.chrzanow.foldableprojectview.options.FoldableProjectViewConfigurable"
@@ -165,29 +168,50 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
     override fun getDisplayName() = message("foldableProjectView.name")
 
     override fun createComponent() =
-        OnePixelSplitter(.3f).apply {
-            firstComponent =
-                settingsPanel.apply {
-                    border = createEmptyBorder(10, 10, 10, 30)
-                }
-            secondComponent =
-                projectView.createComponent().apply {
-                    border = createEmptyBorder()
-                }
-            TreeUtil.promiseExpand(projectView.tree, 2)
+        if (project.isDefault) {
+            settingsPanel.apply {
+                border = createEmptyBorder(10, 10, 10, 10)
+            }
+        } else {
+            OnePixelSplitter(.3f).apply {
+                firstComponent =
+                    settingsPanel.apply {
+                        border = createEmptyBorder(10, 10, 10, 30)
+                    }
+                secondComponent =
+                    projectView.createComponent().apply {
+                        border = createEmptyBorder()
+                    }
+                TreeUtil.promiseExpand(projectView.tree, 2)
+            }
         }
 
     override fun isModified() = settingsPanel.isModified()
 
-    override fun reset() = settingsPanel.reset()
+    override fun reset() {
+        settingsPanel.reset()
+        foldingEnabledProperty.set(settings.foldingEnabled)
+        foldDirectoriesProperty.set(settings.foldDirectories)
+        foldIgnoredFilesProperty.set(settings.foldIgnoredFiles)
+        hideEmptyGroupsProperty.set(settings.hideEmptyGroups)
+        hideAllGroupsProperty.set(settings.hideAllGroups)
+        caseInsensitiveProperty.set(settings.caseInsensitive)
+        foldInAllDirectoriesProperty.set(settings.foldInAllDirectories)
+        patternsProperty.set(settings.patterns ?: "")
+    }
+
+    override fun disposeUIResources() {
+        if (projectViewLazy.isInitialized()) {
+            Disposer.dispose(projectView)
+        }
+    }
 
     override fun apply() {
         val updated = isModified
 
         settingsPanel.apply()
         if (updated) {
-            ApplicationManager.getApplication()
-                .messageBus
+            project.messageBus
                 .syncPublisher(FoldableProjectSettingsListener.TOPIC)
                 .settingsChanged(settings)
         }

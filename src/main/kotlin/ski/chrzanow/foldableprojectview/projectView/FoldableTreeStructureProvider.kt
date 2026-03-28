@@ -10,52 +10,73 @@ import com.intellij.ide.util.treeView.AbstractTreeNode
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.service
-import com.intellij.openapi.module.ModuleUtil
+import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.project.guessModuleDir
+import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.vcs.FileStatus
 import com.intellij.openapi.vcs.FileStatusListener
 import com.intellij.openapi.vcs.FileStatusManager
-import ski.chrzanow.foldableprojectview.gitignore.GitIgnoreChangeListener
-import ski.chrzanow.foldableprojectview.gitignore.GitIgnoreIndexManager
+import com.intellij.util.concurrency.AppExecutorUtil
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettings
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettingsListener
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectState
 import ski.chrzanow.foldableprojectview.utils.PathUtils
 import ski.chrzanow.foldableprojectview.utils.PerformanceMonitor
-import java.util.Timer
-import java.util.TimerTask
+import ski.chrzanow.foldableprojectview.vcs.IgnoreProviderRegistry
+import ski.chrzanow.foldableprojectview.vcs.IgnoreRulesChangedListener
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class FoldableTreeStructureProvider(private val project: Project) : TreeStructureProvider {
     private val settings: FoldableProjectSettings by lazy {
         project.service<FoldableProjectSettings>()
     }
+
+    @Volatile
     private var previewState: FoldableProjectState? = null
     private val projectView = ProjectView.getInstance(project)
     private val state get() = previewState ?: settings
 
-    // GitIgnore 索引管理器
-    private val gitIgnoreManager: GitIgnoreIndexManager by lazy {
-        GitIgnoreIndexManager.getInstance(project)
+    // 模式预处理缓存，避免每次 modify() 都重新分割和处理。
+    // @Volatile 保证多线程可见性；check-then-write 非原子，但并发时两个线程最多各计算
+    // 一次相同结果并写入，最终值一致——属于有意为之的良性竞争，无需加锁。
+    private data class PatternCache(
+        val source: String?,
+        val caseInsensitive: Boolean,
+        val patterns: List<String>,
+    )
+
+    @Volatile
+    private var patternCache = PatternCache(null, false, emptyList())
+
+    private val ignoreRegistry: IgnoreProviderRegistry by lazy {
+        IgnoreProviderRegistry.getInstance(project)
     }
 
-    // 防抖机制 - 用于 FileStatusListener
-    private val debounceTimer = Timer("FoldableProjectViewDebounce", true)
-    private var debounceTask: TimerTask? = null
-    private val debounceDelayMs = 1000L // 延迟1000ms，等待VCS状态稳定
+    // 防抖机制 - 使用 AtomicReference 保证 cancel-reschedule 原子性
+    private val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
+    private val debounceTaskRef = AtomicReference<ScheduledFuture<*>?>(null)
+    private val debounceDelayMs = 500L
 
-    // 内部Disposable用于管理资源，注册到项目级服务
+    // 内部Disposable用于管理资源。
+    // treeStructureProvider 扩展点每个 project 只实例化一次，与 project 生命周期对齐，
+    // 因此注册到 project 是正确的父节点。
     private val disposable =
         Disposable {
-            // 取消防抖任务
-            debounceTask?.cancel()
-            debounceTimer.cancel()
+            debounceTaskRef.getAndSet(null)?.cancel(false)
         }.also {
-            // 注册到GitIgnoreIndexManager服务，而不是project
-            Disposer.register(gitIgnoreManager, it)
+            Disposer.register(project, it)
         }
 
     init {
+        if (!project.isDefault) {
+            setupListeners()
+        }
+    }
+
+    private fun setupListeners() {
         try {
             // 使用内部disposable管理连接生命周期
             project.messageBus
@@ -88,21 +109,18 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                 },
                 disposable,
             )
-        } catch (_: Exception) {
-            // Ignore FileStatusManager errors in headless environment
+        } catch (_: Throwable) {
+            // Ignore FileStatusManager errors for default project or headless environment
         }
 
         try {
-            // 监听 GitIgnore 变化
             project.messageBus
                 .connect(disposable)
                 .subscribe(
-                    GitIgnoreChangeListener.TOPIC,
-                    object : GitIgnoreChangeListener {
-                        override fun gitignoreChanged() {
-                            if (settings.foldIgnoredFiles) {
-                                refreshProjectView()
-                            }
+                    IgnoreRulesChangedListener.TOPIC,
+                    IgnoreRulesChangedListener {
+                        if (settings.foldIgnoredFiles) {
+                            refreshProjectView()
                         }
                     },
                 )
@@ -118,6 +136,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
     ): Collection<AbstractTreeNode<*>> {
         return PerformanceMonitor.measureTime("modify", "children=${children.size}") {
             val project = parent.project ?: return@measureTime children
+            if (project.isDefault) return@measureTime children
 
             when {
                 !state.foldingEnabled -> children
@@ -142,22 +161,39 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
     private fun isModule(
         node: PsiDirectoryNode,
         project: Project,
-    ) = node.virtualFile?.let {
-        ModuleUtil.findModuleForFile(it, project)?.guessModuleDir() == it
-    } ?: false
+    ): Boolean {
+        val virtualFile = node.virtualFile ?: return false
+        if (virtualFile.path == project.basePath) return true
+        return ModuleManager.getInstance(project).modules.any { module ->
+            ModuleRootManager.getInstance(module).contentRoots.any { root ->
+                root == virtualFile
+            }
+        }
+    }
+
+    // 获取预处理后的模式列表（带缓存）
+    private fun getProcessedPatterns(): List<String> {
+        val currentPatterns = state.patterns
+        val currentCaseInsensitive = state.caseInsensitive
+        val cached = patternCache
+        if (cached.source == currentPatterns && cached.caseInsensitive == currentCaseInsensitive) {
+            return cached.patterns
+        }
+        val newPatterns =
+            if (currentPatterns?.isNotEmpty() == true) {
+                val processed = if (currentCaseInsensitive) currentPatterns.lowercase() else currentPatterns
+                processed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            } else {
+                emptyList()
+            }
+        patternCache = PatternCache(currentPatterns, currentCaseInsensitive, newPatterns)
+        return newPatterns
+    }
 
     private fun MutableCollection<AbstractTreeNode<*>>.match() =
         PerformanceMonitor.measureTime("match", "nodes=${this.size}") {
-            // 预处理模式，避免重复分割和处理
-            val patterns =
-                if (state.patterns?.isNotEmpty() == true) {
-                    state.patterns
-                        .caseInsensitive()
-                        .split(' ')
-                        .filter { it.isNotEmpty() }
-                } else {
-                    emptyList()
-                }
+            // 使用缓存的预处理模式
+            val patterns = getProcessedPatterns()
 
             this
                 .filter {
@@ -206,43 +242,25 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                 }
         }
 
-    private fun String?.caseInsensitive() =
-        when {
-            this == null -> ""
-            state.caseInsensitive -> lowercase()
-            else -> this
-        }
-
     private fun refreshProjectView() {
-        // 直接刷新项目视图
         ApplicationManager.getApplication().invokeLater {
+            if (project.isDisposed) return@invokeLater
             projectView.currentProjectViewPane?.updateFromRoot(true)
         }
     }
 
     private fun debouncedRefreshProjectView() {
-        // 取消之前的防抖任务
-        debounceTask?.cancel()
-
-        // 创建新的防抖任务
-        debounceTask =
-            object : TimerTask() {
-                override fun run() {
-                    refreshProjectView()
-                }
-            }
-
-        // 延迟执行，等待VCS状态稳定
-        debounceTimer.schedule(debounceTask, debounceDelayMs)
+        debounceTaskRef.getAndSet(
+            scheduler.schedule({ refreshProjectView() }, debounceDelayMs, TimeUnit.MILLISECONDS),
+        )?.cancel(false)
     }
 
     private fun isIgnoredFile(node: AbstractTreeNode<*>): Boolean {
-        // 完全依赖 GitIgnore 管理器，不使用 VCS FileStatus
-        // 这样可以避免 VCS 初始化时序问题导致的文件状态不稳定
         return when (node) {
             is ProjectViewNode -> {
                 val file = node.virtualFile
-                file?.let { gitIgnoreManager.isIgnored(it) } ?: false
+                (file?.let { ignoreRegistry.isIgnored(it) } ?: false) ||
+                    node.fileStatus == FileStatus.IGNORED
             }
             else -> false
         }

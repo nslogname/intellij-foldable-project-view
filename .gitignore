@@ -2,6 +2,7 @@
 .idea
 build
 .claude
-logs
+logs/
 .fastRequest
 .intellijPlatform
+CLAUDE.md

@@ -10,6 +10,8 @@ interface FoldableProjectState {
     val hideAllGroups: Boolean
     val caseInsensitive: Boolean
     val foldInAllDirectories: Boolean
+
+    // BaseState.string() 委托底层为 String?；fromGraphProperties 的匿名实现以 String 覆写（合法协变）
     val patterns: String?
 
     companion object {

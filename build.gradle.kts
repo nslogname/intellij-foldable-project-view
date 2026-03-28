@@ -40,7 +40,7 @@ dependencies {
 intellijPlatform {
     pluginConfiguration {
         version = providers.gradleProperty("pluginVersion")
-        description = "Foldable ProjectView plugin with enhanced features and performance optimizations"
+        description = "Foldable Project View plugin with enhanced features and performance optimizations"
         changeNotes = "Enhanced performance and stability improvements"
 
         ideaVersion {

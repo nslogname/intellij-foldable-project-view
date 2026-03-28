@@ -27,8 +27,5 @@ class FoldableProjectViewNode(
 
     override fun getChildren() = children
 
-    override fun contains(file: VirtualFile) =
-        children.firstOrNull {
-            it is ProjectViewNode && it.virtualFile == file
-        } != null
+    override fun contains(file: VirtualFile) = children.any { it is ProjectViewNode && it.virtualFile == file }
 }

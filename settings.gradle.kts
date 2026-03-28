@@ -1,1 +1,1 @@
-rootProject.name = "Foldable ProjectView Fix"
+rootProject.name = "Foldable Project View Fix"

@@ -1,9 +1,16 @@
 <idea-plugin>
     <id>ski.chrzanow.foldableprojectviewfix</id>
-    <name>Foldable ProjectView Fix</name>
-    <vendor>hsz</vendor>
+    <name>Foldable Project View Fix</name>
+    <vendor>suq</vendor>
 
     <depends>com.intellij.modules.platform</depends>
+
+    <extensionPoints>
+        <extensionPoint
+                name="vcsIgnoreProvider"
+                interface="ski.chrzanow.foldableprojectview.vcs.VcsIgnoreProviderFactory"
+                area="IDEA_PROJECT"/>
+    </extensionPoints>
 
     <extensions defaultExtensionNs="com.intellij">
         <projectConfigurable
@@ -14,6 +21,11 @@
                 instance="ski.chrzanow.foldableprojectview.settings.FoldableProjectViewConfigurable"/>
         <treeStructureProvider
                 implementation="ski.chrzanow.foldableprojectview.projectView.FoldableTreeStructureProvider"/>
+    </extensions>
+
+    <extensions defaultExtensionNs="ski.chrzanow.foldableprojectviewfix">
+        <vcsIgnoreProvider
+                implementation="ski.chrzanow.foldableprojectview.vcs.git.GitIgnoreProviderFactory"/>
     </extensions>
 
     <actions>
