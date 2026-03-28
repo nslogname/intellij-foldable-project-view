@@ -1,10 +1,10 @@
 package ski.chrzanow.foldableprojectview.vcs.git
 
-import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ProjectFileIndex
-import com.intellij.openapi.startup.StartupManager
+import com.intellij.openapi.util.Computable
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.BulkFileListener
@@ -34,28 +34,32 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
     private data class GitignoreEntry(val gitignorePath: String, val depth: Int, val rules: List<GitIgnoreRule>)
 
     private val gitignoreRules = ConcurrentHashMap<VirtualFile, GitignoreEntry>()
+
     @Volatile private var sortedGitignoreEntries: List<GitignoreEntry> = emptyList()
+
     @Volatile private var gitInfoExcludeRules: List<GitIgnoreRule> = emptyList()
+
     @Volatile private var globalGitignoreRules: List<GitIgnoreRule> = emptyList()
     private val ignoredPathsCache = LRUCache<String, Boolean>(maxSize = 5000)
+
     @Volatile private var fileListenerConnection: MessageBusConnection? = null
     private val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
     private val debounceTaskRef = AtomicReference<ScheduledFuture<*>?>(null)
     private val debounceDelayMs = 300L
+
     @Volatile private var disposed = false
+
     // isAvailable() 结果只依赖 .git 目录是否存在，项目生命周期内不变，缓存一次
     @Volatile private var available: Boolean? = null
 
     init {
         setupFileListener()
-        StartupManager.getInstance(project).runAfterOpened {
-            AppExecutorUtil.getAppExecutorService().execute {
-                loadAllGitignoreFiles()
-                loadGitInfoExclude()
-                loadGlobalGitignore()
-                ignoredPathsCache.clear()
-                notifyChanged()
-            }
+        AppExecutorUtil.getAppExecutorService().execute {
+            loadAllGitignoreFiles()
+            loadGitInfoExclude()
+            loadGlobalGitignore()
+            ignoredPathsCache.clear()
+            notifyChanged()
         }
     }
 
@@ -159,7 +163,7 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
     ) {
         try {
             val fileIndex = ProjectFileIndex.getInstance(project)
-            ReadAction.run<Exception> {
+            ApplicationManager.getApplication().runReadAction {
                 fileIndex.iterateContentUnderDirectory(directory) { file ->
                     try {
                         if (file.name == ".gitignore" && !file.isDirectory) {
@@ -179,9 +183,12 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
 
     private fun loadGitignoreFile(gitignoreFile: VirtualFile) {
         try {
-            val content = ReadAction.compute<String, Exception> {
-                String(gitignoreFile.contentsToByteArray(), Charsets.UTF_8)
-            }
+            val content =
+                ApplicationManager.getApplication().runReadAction(
+                    Computable {
+                        String(gitignoreFile.contentsToByteArray(), Charsets.UTF_8)
+                    },
+                )
             val rules = parseGitignoreContent(content)
             val gitignorePath = PathUtils.getRelativePath(gitignoreFile.parent ?: return, project) ?: ""
             val depth = gitignorePath.count { it == '/' } + if (gitignorePath.isEmpty()) 0 else 1
@@ -210,9 +217,11 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
                     .findFileByUrl("file://$projectBasePath/.git/info/exclude")
             if (excludeFile != null && excludeFile.exists() && !excludeFile.isDirectory) {
                 val content =
-                    ReadAction.compute<String, Exception> {
-                        String(excludeFile.contentsToByteArray(), Charsets.UTF_8)
-                    }
+                    ApplicationManager.getApplication().runReadAction(
+                        Computable {
+                            String(excludeFile.contentsToByteArray(), Charsets.UTF_8)
+                        },
+                    )
                 gitInfoExcludeRules = parseGitignoreContent(content)
                 LOG.info("Loaded .git/info/exclude with ${gitInfoExcludeRules.size} rules")
             }
@@ -228,9 +237,11 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
                 VirtualFileManager.getInstance().findFileByUrl("file://$globalGitignorePath")
             if (globalFile != null && globalFile.exists() && !globalFile.isDirectory) {
                 val content =
-                    ReadAction.compute<String, Exception> {
-                        String(globalFile.contentsToByteArray(), Charsets.UTF_8)
-                    }
+                    ApplicationManager.getApplication().runReadAction(
+                        Computable {
+                            String(globalFile.contentsToByteArray(), Charsets.UTF_8)
+                        },
+                    )
                 globalGitignoreRules = parseGitignoreContent(content)
                 LOG.info(
                     "Loaded global gitignore with ${globalGitignoreRules.size} rules: $globalGitignorePath",

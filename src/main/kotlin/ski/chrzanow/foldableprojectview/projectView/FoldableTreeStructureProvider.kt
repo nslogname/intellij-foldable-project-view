@@ -273,9 +273,10 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         val claimed = ensureClaimedFiles(rootVf)
         if (claimed.isEmpty() && state.hideEmptyGroups) return children
         val claimedPaths = claimed.mapTo(hashSetOf()) { it.path }
-        val remaining = children.filter { node ->
-            (node as? ProjectViewNode<*>)?.virtualFile?.path !in claimedPaths
-        }
+        val remaining =
+            children.filter { node ->
+                (node as? ProjectViewNode<*>)?.virtualFile?.path !in claimedPaths
+            }
         if (state.hideAllGroups) return remaining
         if (claimed.isEmpty()) return remaining
         return remaining + FoldableProjectViewNode(project, viewSettings, claimed, rootVf.path)
@@ -324,7 +325,11 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
      * 递归扫描 VirtualFile 树，收集所有匹配项到 result。
      * 找到匹配项后不再递归其子树（匹配目录展开后自然显示内容）。
      */
-    private fun collectAllMatched(dir: VirtualFile, patterns: List<String>, result: MutableSet<VirtualFile>) {
+    private fun collectAllMatched(
+        dir: VirtualFile,
+        patterns: List<String>,
+        result: MutableSet<VirtualFile>,
+    ) {
         for (child in dir.children) {
             val name = if (state.caseInsensitive) child.name.lowercase() else child.name
             val nameMatches = patterns.isNotEmpty() && patterns.any { matchesGlobPattern(it, name) }

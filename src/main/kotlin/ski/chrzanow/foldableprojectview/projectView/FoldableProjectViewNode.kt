@@ -20,7 +20,6 @@ class FoldableProjectViewNode private constructor(
     private val hierarchyChildren: Collection<AbstractTreeNode<*>>,
     private val totalCount: Int,
 ) : ProjectViewNode<String>(project, FoldableProjectViewBundle.message("foldableProjectView.name"), settings) {
-
     companion object {
         /**
          * foldInAllDirectories=false 时使用：直接传入匹配的 AbstractTreeNode 集合。
@@ -54,9 +53,10 @@ class FoldableProjectViewNode private constructor(
         ): List<AbstractTreeNode<*>> {
             val psiManager = PsiManager.getInstance(project)
             // 按相对于 rootPath 的第一段路径分组
-            val bySegment = files.groupBy { vf ->
-                vf.path.removePrefix("$rootPath/").substringBefore('/')
-            }
+            val bySegment =
+                files.groupBy { vf ->
+                    vf.path.removePrefix("$rootPath/").substringBefore('/')
+                }
             return bySegment.mapNotNull { (segment, segFiles) ->
                 val directPath = "$rootPath/$segment"
                 val direct = segFiles.firstOrNull { it.path == directPath }
@@ -65,11 +65,15 @@ class FoldableProjectViewNode private constructor(
                     createLeafNode(psiManager, project, direct, settings)
                 } else {
                     // 当前 segment 是中间目录 → 虚拟路径节点，递归构建子树
-                    val intermediateVf = LocalFileSystem.getInstance().findFileByPath(directPath)
-                        ?: return@mapNotNull null
+                    val intermediateVf =
+                        LocalFileSystem.getInstance().findFileByPath(directPath)
+                            ?: return@mapNotNull null
                     val subChildren = buildHierarchy(project, segFiles.toSet(), directPath, settings)
-                    if (subChildren.isEmpty()) null
-                    else VirtualPathNode(project, intermediateVf, settings, subChildren)
+                    if (subChildren.isEmpty()) {
+                        null
+                    } else {
+                        VirtualPathNode(project, intermediateVf, settings, subChildren)
+                    }
                 }
             }
         }
