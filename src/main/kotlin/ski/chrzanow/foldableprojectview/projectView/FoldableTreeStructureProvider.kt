@@ -125,7 +125,9 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         }
 
         try {
-            // hasActiveProvider() 结果在项目生命周期内不变（provider 由扩展点在启动时注册），提前捕获避免回调内重复迭代。
+            // hasActiveProvider() 提前捕获：providers 列表由扩展点在启动时注册后不再变化，
+            // isAvailable() 依赖 .git 目录存在性，会话期间通常稳定。若用户运行中添加 VCS 根，
+            // 最多导致 needsIgnoredRefresh 多触发一次刷新，属于可接受的降级行为（不会漏刷新）。
             val hasActiveIgnoreProvider = ignoreRegistry.hasActiveProvider()
             ChangeListManager.getInstance(project).addChangeListListener(
                 object : ChangeListListener {
