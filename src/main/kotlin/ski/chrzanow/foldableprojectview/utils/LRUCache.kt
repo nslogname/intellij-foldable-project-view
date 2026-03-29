@@ -28,10 +28,6 @@ class LRUCache<K : Any, V : Any>(
         cache.put(key, value)
     }
 
-    fun remove(key: K) {
-        cache.invalidate(key)
-    }
-
     fun clear() {
         cache.invalidateAll()
     }

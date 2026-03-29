@@ -108,11 +108,11 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
     }
 
     override fun reindex() {
-        ignoredPathsCache.clear()
         AppExecutorUtil.getAppExecutorService().execute {
             loadAllGitignoreFiles()
             loadGitInfoExclude()
             loadGlobalGitignore()
+            // 规则加载完成后统一清除缓存，确保使用最新规则重新计算
             ignoredPathsCache.clear()
             notifyChanged()
         }
@@ -141,7 +141,8 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
     }
 
     private fun setupFileListener() {
-        fileListenerConnection = project.messageBus.connect()
+        // 将 this 作为父 Disposable，确保 connection 随 provider 自动清理，防止泄漏
+        fileListenerConnection = project.messageBus.connect(this)
         fileListenerConnection?.subscribe(
             VirtualFileManager.VFS_CHANGES,
             object : BulkFileListener {
@@ -390,24 +391,30 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
     ): Boolean {
         var lastMatchResult: Boolean? = null
 
+        // git 忽略规则优先级从低到高（last-match-wins）：
+        // 1. 全局 gitignore（core.excludesFile / ~/.config/git/ignore）
+        // 2. $GIT_DIR/info/exclude
+        // 3. 目录级 .gitignore（浅层 → 深层，越深优先级越高）
         for (rule in globalGitignoreRules) {
             if (rule.matches(file, relativePath, "")) {
                 lastMatchResult = !rule.isNegation
             }
         }
 
+        // info/exclude 优先级低于目录级 .gitignore，在 .gitignore 之前应用
+        for (rule in gitInfoExcludeRules) {
+            if (rule.matches(file, relativePath, "")) {
+                lastMatchResult = !rule.isNegation
+            }
+        }
+
+        // sortedGitignoreEntries 已按 depth 升序排列，深层规则后匹配，自然获得更高优先级
         for ((gitignorePath, _, rules) in sortedGitignoreEntries) {
             if (gitignorePath.isNotEmpty() && !relativePath.startsWith("$gitignorePath/")) continue
             for (rule in rules) {
                 if (rule.matches(file, relativePath, gitignorePath)) {
                     lastMatchResult = !rule.isNegation
                 }
-            }
-        }
-
-        for (rule in gitInfoExcludeRules) {
-            if (rule.matches(file, relativePath, "")) {
-                lastMatchResult = !rule.isNegation
             }
         }
 

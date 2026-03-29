@@ -62,9 +62,17 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
     }
 
     // claimedFiles 缓存：foldInAllDirectories=true 时，存储整个项目中被根折叠组"认领"的所有匹配 VirtualFile。
-    // @Volatile 保证多线程可见。settings/VCS/VFS 变更时置 null，下次 modify() 调用由 ensureClaimedFiles() 重建。
+    // @Volatile 保证多线程可见。settings/VCS/VFS 变更时置 null，后台异步重建，重建完成后触发视图刷新。
     @Volatile
     private var claimedFiles: Set<VirtualFile>? = null
+
+    // claimedPaths 与 claimedFiles 同步维护，避免每次 modify() 都重建 HashSet（I2 优化）
+    @Volatile
+    private var claimedPaths: Set<String>? = null
+
+    // 防止后台重建任务重复派发
+    @Volatile
+    private var isRebuildScheduled = false
 
     // 防抖机制 - 使用 AtomicReference 保证 cancel-reschedule 原子性
     private val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
@@ -97,6 +105,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                     object : FoldableProjectSettingsListener {
                         override fun settingsChanged(settings: FoldableProjectSettings) {
                             claimedFiles = null
+                            claimedPaths = null
                             refreshProjectView()
                         }
                     },
@@ -116,6 +125,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                     IgnoreRulesChangedListener {
                         if (settings.foldIgnoredFiles) {
                             claimedFiles = null
+                            claimedPaths = null
                             refreshProjectView()
                         }
                     },
@@ -137,6 +147,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                         val needsIgnoredRefresh = settings.foldIgnoredFiles && !hasActiveIgnoreProvider
                         if (needsUntrackedRefresh || needsIgnoredRefresh) {
                             claimedFiles = null
+                            claimedPaths = null
                             debouncedRefreshProjectView()
                         }
                     }
@@ -167,6 +178,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                                 }
                             if (hasStructuralChange) {
                                 claimedFiles = null
+                                claimedPaths = null
                                 debouncedRefreshProjectView()
                             }
                         }
@@ -322,10 +334,11 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
     ): Collection<AbstractTreeNode<*>> {
         val claimed = ensureClaimedFiles(rootVf)
         if (claimed.isEmpty() && state.hideEmptyGroups) return children
-        val claimedPaths = claimed.mapTo(hashSetOf()) { it.path }
+        // claimedPaths 与 claimedFiles 同步缓存，此处直接使用，避免每次重建 HashSet
+        val paths = claimedPaths ?: emptySet()
         val remaining =
             children.filter { node ->
-                (node as? ProjectViewNode<*>)?.virtualFile?.path !in claimedPaths
+                (node as? ProjectViewNode<*>)?.virtualFile?.path !in paths
             }
         if (state.hideAllGroups) return remaining
         if (claimed.isEmpty()) return remaining
@@ -339,11 +352,11 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
     private fun suppressClaimedItems(
         children: MutableCollection<AbstractTreeNode<*>>,
     ): Collection<AbstractTreeNode<*>> {
-        val claimed = claimedFiles ?: return children
-        if (claimed.isEmpty()) return children
-        val claimedPaths = claimed.mapTo(hashSetOf()) { it.path }
+        // claimedPaths 与 claimedFiles 同步，直接使用，避免每次 modify() 都重建 HashSet
+        val paths = claimedPaths ?: return children
+        if (paths.isEmpty()) return children
         return children.filter { node ->
-            (node as? ProjectViewNode<*>)?.virtualFile?.path !in claimedPaths
+            (node as? ProjectViewNode<*>)?.virtualFile?.path !in paths
         }
     }
 
@@ -409,17 +422,30 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         ChangeListManager.getInstance(project).isUnversioned(vf)
 
     /**
-     * 确保 claimedFiles 缓存已构建（懒初始化），返回缓存值。
-     * @Synchronized 防止并发双重初始化：两个调用者同时观察到 null 时只有一个完成构建。
+     * 返回 claimedFiles 缓存。缓存为空时在后台异步重建，本次调用立即返回空集（避免 EDT 阻塞）。
+     * 重建完成后触发视图刷新，届时返回正确结果。
      */
-    @Synchronized
-    private fun ensureClaimedFiles(rootVf: VirtualFile): Set<VirtualFile> =
-        claimedFiles ?: run {
-            val result = linkedSetOf<VirtualFile>()
-            collectAllMatched(rootVf, getProcessedPatterns(), result)
-            claimedFiles = result
-            result
+    private fun ensureClaimedFiles(rootVf: VirtualFile): Set<VirtualFile> {
+        claimedFiles?.let { return it }
+        if (!isRebuildScheduled) {
+            isRebuildScheduled = true
+            AppExecutorUtil.getAppExecutorService().execute {
+                try {
+                    val result = linkedSetOf<VirtualFile>()
+                    collectAllMatched(rootVf, getProcessedPatterns(), result)
+                    // 仅在缓存仍为失效状态时写入，防止覆盖更新触发的新一轮失效
+                    if (claimedFiles == null) {
+                        claimedPaths = result.mapTo(hashSetOf()) { it.path }
+                        claimedFiles = result
+                        debouncedRefreshProjectView()
+                    }
+                } finally {
+                    isRebuildScheduled = false
+                }
+            }
         }
+        return emptySet()
+    }
 
     private fun matchesGlobPattern(
         pattern: String,
