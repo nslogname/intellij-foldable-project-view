@@ -47,4 +47,59 @@
         </action>
     </actions>
     <resource-bundle>messages.FoldableProjectView</resource-bundle>
+
+    <change-notes><![CDATA[
+        <h3>1.2.5</h3>
+
+        <h4>New Features / 新功能</h4>
+        <ul>
+            <li>
+                <b>Hide untracked files</b> — New option to fold files not yet tracked by VCS
+                (equivalent to <code>git ls-files --others</code>). Works across all IntelliJ-supported VCS.<br/>
+                <b>隐藏未追踪文件</b> — 新增选项，可折叠尚未纳入版本控制的文件（等同于 <code>git add</code> 之前的新文件），支持所有 IntelliJ 支持的 VCS。
+            </li>
+            <li>
+                <b>Universal VCS support for "Hide ignored files"</b> — SVN, Mercurial, Perforce, and other
+                IntelliJ-supported VCS now work with the "Hide ignored files" feature via
+                <code>ChangeListManager</code> fallback when no dedicated ignore provider is active.<br/>
+                <b>全局 VCS 支持（隐藏忽略文件）</b> — SVN、Mercurial、Perforce 等非 Git VCS 现可通过
+                <code>ChangeListManager</code> 回退路径使用"隐藏忽略文件"功能。
+            </li>
+        </ul>
+
+        <h4>Bug Fixes / Bug 修复</h4>
+        <ul>
+            <li>
+                <b>Fixed gitignore rule precedence</b> — <code>.git/info/exclude</code> was incorrectly
+                overriding directory-level <code>.gitignore</code> rules. Priority is now correct:
+                global → info/exclude → .gitignore (deeper rules win).<br/>
+                <b>修正 gitignore 规则优先级</b> — <code>.git/info/exclude</code> 错误地覆盖了目录级
+                <code>.gitignore</code> 规则，现已按 git 标准修正：全局 → info/exclude → .gitignore（深层优先）。
+            </li>
+            <li>
+                <b>Fixed potential UI freeze</b> — <code>ensureClaimedFiles()</code> previously ran a
+                recursive VFS scan on the EDT when <code>Fold in all directories</code> was enabled.
+                The scan is now performed asynchronously on a background thread.<br/>
+                <b>修复潜在 UI 冻结</b> — 启用"在所有目录中折叠"时，<code>ensureClaimedFiles()</code>
+                的递归 VFS 扫描改为后台线程异步执行，不再阻塞 EDT。
+            </li>
+            <li>
+                <b>Fixed MessageBusConnection resource leak</b> — The VFS listener in
+                <code>GitIgnoreProvider</code> now correctly registers with a <code>Disposable</code> parent,
+                preventing potential connection leaks on project close.<br/>
+                <b>修复 MessageBusConnection 资源泄漏</b> — <code>GitIgnoreProvider</code> 中的 VFS 监听器
+                现已正确注册父 <code>Disposable</code>，防止项目关闭时连接泄漏。
+            </li>
+        </ul>
+
+        <h4>Performance / 性能优化</h4>
+        <ul>
+            <li>
+                Cache <code>claimedPaths</code> alongside <code>claimedFiles</code> to avoid rebuilding
+                the path <code>HashSet</code> on every project view render when
+                <code>Fold in all directories</code> is enabled.<br/>
+                在"所有目录折叠"模式下，同步缓存 <code>claimedPaths</code>，避免每次视图渲染时重建路径 <code>HashSet</code>。
+            </li>
+        </ul>
+    ]]></change-notes>
 </idea-plugin>
