@@ -14,10 +14,8 @@ import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ModuleRootManager
 import com.intellij.openapi.util.Disposer
-import com.intellij.openapi.vcs.FileStatus
-import com.intellij.openapi.vcs.FileStatusListener
-import com.intellij.openapi.vcs.FileStatusManager
-import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.vcs.changes.ChangeListListener
+import com.intellij.openapi.vcs.changes.ChangeListManager
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.BulkFileListener
@@ -64,14 +62,9 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
     }
 
     // claimedFiles 缓存：foldInAllDirectories=true 时，存储整个项目中被根折叠组"认领"的所有匹配 VirtualFile。
-    // @Volatile 保证多线程可见。VFS 结构事件发生时不立即清空，而是后台异步续期（stale-while-revalidate），
-    // 避免 modify() 同步阻塞 EDT；settings/VCS 变更时仍置 null 强制同步重建以保证即时响应。
+    // @Volatile 保证多线程可见。settings/VCS/VFS 变更时置 null，下次 modify() 调用由 ensureClaimedFiles() 重建。
     @Volatile
     private var claimedFiles: Set<VirtualFile>? = null
-
-    // 最近一次 handleModuleRoot 使用的根目录，供后台异步重建时使用
-    @Volatile
-    private var cachedModuleRootVf: VirtualFile? = null
 
     // 防抖机制 - 使用 AtomicReference 保证 cancel-reschedule 原子性
     private val scheduler = AppExecutorUtil.getAppScheduledExecutorService()
@@ -112,25 +105,8 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
             // Ignore errors during plugin reload
         }
 
-        try {
-            FileStatusManager.getInstance(project).addFileStatusListener(
-                object : FileStatusListener {
-                    override fun fileStatusesChanged() {
-                        try {
-                            if (settings.foldIgnoredFiles) {
-                                claimedFiles = null
-                                debouncedRefreshProjectView()
-                            }
-                        } catch (_: Exception) {
-                            // Ignore errors during plugin reload
-                        }
-                    }
-                },
-                disposable,
-            )
-        } catch (_: Throwable) {
-            // Ignore FileStatusManager errors for default project or headless environment
-        }
+        // FileStatusManager 不再用于判断 ignored 状态（VCS 刷新时状态不稳定）。
+        // ignored 判断完全由 ignoreRegistry（自有 gitignore 解析器）负责，无需监听 VCS 状态变更。
 
         try {
             project.messageBus
@@ -149,8 +125,24 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         }
 
         try {
-            // 监听文件系统结构性变更（增/删/移动），后台异步续期 claimedFiles，
-            // 避免持有已删除文件的过时引用，同时不阻塞 modify()。
+            ChangeListManager.getInstance(project).addChangeListListener(
+                object : ChangeListListener {
+                    override fun changeListUpdateDone() {
+                        if (settings.foldUntrackedFiles) {
+                            claimedFiles = null
+                            debouncedRefreshProjectView()
+                        }
+                    }
+                },
+                disposable,
+            )
+        } catch (_: Throwable) {
+            // Ignore errors in headless or non-VCS environments
+        }
+
+        try {
+            // 监听文件系统结构性变更（增/删/移动），使缓存失效并触发防抖刷新。
+            // 不使用后台异步重建，避免在 VCS 刷新中途读取到临时状态覆盖正确缓存。
             ApplicationManager.getApplication().messageBus
                 .connect(disposable)
                 .subscribe(
@@ -159,14 +151,15 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                         override fun after(events: List<VFileEvent>) {
                             val projectPath = project.basePath ?: return
                             val hasStructuralChange = events.any { event ->
-                                event.path.startsWith(projectPath) && (
+                                event.path.startsWith("$projectPath/") && (
                                     event is VFileDeleteEvent ||
                                     event is VFileCreateEvent ||
                                     event is VFileMoveEvent
                                 )
                             }
                             if (hasStructuralChange) {
-                                scheduleAsyncRebuild()
+                                claimedFiles = null
+                                debouncedRefreshProjectView()
                             }
                         }
                     },
@@ -294,8 +287,18 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                             false
                         }
 
+                    // 检查是否为未被 git 追踪的文件
+                    val untrackedFileMatches =
+                        if (state.foldUntrackedFiles) {
+                            isUntrackedFile(node).also { untracked ->
+                                if (untracked) PerformanceMonitor.incrementCounter("match.untracked")
+                            }
+                        } else {
+                            false
+                        }
+
                     // 只要满足其中一个条件就折叠
-                    nameMatches || ignoredFileMatches
+                    nameMatches || ignoredFileMatches || untrackedFileMatches
                 }
         }
 
@@ -309,7 +312,6 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         viewSettings: ViewSettings?,
         project: Project,
     ): Collection<AbstractTreeNode<*>> {
-        cachedModuleRootVf = rootVf
         val claimed = ensureClaimedFiles(rootVf)
         if (claimed.isEmpty() && state.hideEmptyGroups) return children
         val claimedPaths = claimed.mapTo(hashSetOf()) { it.path }
@@ -337,27 +339,6 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         }
     }
 
-    /**
-     * 在后台线程异步重建 claimedFiles（stale-while-revalidate）。
-     * 重建期间 modify() 继续使用旧缓存，invalid 的文件已被 createLeafNode 的 isValid 检查过滤，
-     * 因此不会引发异常也不会阻塞 EDT。重建完成后若数据有变化则触发防抖刷新。
-     */
-    private fun scheduleAsyncRebuild() {
-        val rootVf = cachedModuleRootVf?.takeIf { it.isValid } ?: return
-        AppExecutorUtil.getAppExecutorService().execute {
-            if (project.isDisposed) return@execute
-            ApplicationManager.getApplication().runReadAction {
-                val result = linkedSetOf<VirtualFile>()
-                collectAllMatched(rootVf, getProcessedPatterns(), result)
-                val previous = claimedFiles
-                claimedFiles = result
-                if (previous != result) {
-                    debouncedRefreshProjectView()
-                }
-            }
-        }
-    }
-
     private fun refreshProjectView() {
         ApplicationManager.getApplication().invokeLater {
             if (project.isDisposed) return@invokeLater
@@ -375,8 +356,7 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         return when (node) {
             is ProjectViewNode -> {
                 val file = node.virtualFile
-                (file?.let { ignoreRegistry.isIgnored(it) } ?: false) ||
-                    node.fileStatus == FileStatus.IGNORED
+                file?.let { ignoreRegistry.isIgnored(it) } ?: false
             }
             else -> false
         }
@@ -396,8 +376,9 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
             val name = if (state.caseInsensitive) child.name.lowercase() else child.name
             val nameMatches = patterns.isNotEmpty() && patterns.any { matchesGlobPattern(it, name) }
             val ignoredMatches = state.foldIgnoredFiles && isIgnoredVirtualFile(child)
+            val untrackedMatches = state.foldUntrackedFiles && isUntrackedVirtualFile(child)
             val canMatch = !child.isDirectory || state.foldDirectories
-            if (canMatch && (nameMatches || ignoredMatches)) {
+            if (canMatch && (nameMatches || ignoredMatches || untrackedMatches)) {
                 result.add(child)
             } else if (child.isDirectory) {
                 collectAllMatched(child, patterns, result)
@@ -405,13 +386,25 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         }
     }
 
-    private fun isIgnoredVirtualFile(vf: VirtualFile): Boolean =
-        ignoreRegistry.isIgnored(vf) ||
-            FileStatusManager.getInstance(project).getStatus(vf) == FileStatus.IGNORED
+    // 仅使用自有 gitignore 解析器，不依赖 FileStatusManager。
+    // FileStatusManager.getStatus() 在 VCS 刷新途中会短暂返回非 IGNORED 状态，
+    // 导致每次 VCS 刷新后 claimedFiles 重建出不完整结果，引起文件闪烁展开。
+    private fun isIgnoredVirtualFile(vf: VirtualFile): Boolean = ignoreRegistry.isIgnored(vf)
+
+    private fun isUntrackedFile(node: AbstractTreeNode<*>): Boolean {
+        if (node !is ProjectViewNode) return false
+        val file = node.virtualFile ?: return false
+        return isUntrackedVirtualFile(file)
+    }
+
+    private fun isUntrackedVirtualFile(vf: VirtualFile): Boolean =
+        ChangeListManager.getInstance(project).isUnversioned(vf)
 
     /**
      * 确保 claimedFiles 缓存已构建（懒初始化），返回缓存值。
+     * @Synchronized 防止并发双重初始化：两个调用者同时观察到 null 时只有一个完成构建。
      */
+    @Synchronized
     private fun ensureClaimedFiles(rootVf: VirtualFile): Set<VirtualFile> =
         claimedFiles ?: run {
             val result = linkedSetOf<VirtualFile>()

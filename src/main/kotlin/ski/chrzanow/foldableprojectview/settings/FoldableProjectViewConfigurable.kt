@@ -20,6 +20,7 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
     private val foldingEnabledProperty = propertyGraph.lazyProperty { settings.foldingEnabled }
     private val foldDirectoriesProperty = propertyGraph.lazyProperty { settings.foldDirectories }
     private val foldIgnoredFilesProperty = propertyGraph.lazyProperty { settings.foldIgnoredFiles }
+    private val foldUntrackedFilesProperty = propertyGraph.lazyProperty { settings.foldUntrackedFiles }
     private val hideEmptyGroupsProperty = propertyGraph.lazyProperty { settings.hideEmptyGroups }
     private val hideAllGroupsProperty = propertyGraph.lazyProperty { settings.hideAllGroups }
     private val caseInsensitiveProperty = propertyGraph.lazyProperty { settings.caseInsensitive }
@@ -56,6 +57,16 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
                         .enabledIf(foldingEnabledProperty)
                         .onChanged { checkbox ->
                             foldIgnoredFilesProperty.set(checkbox.isSelected)
+                        }
+                }
+
+                row {
+                    checkBox(message("foldableProjectView.settings.foldUntrackedFiles"))
+                        .bindSelected(settings::foldUntrackedFiles)
+                        .comment(message("foldableProjectView.settings.foldUntrackedFiles.comment"))
+                        .enabledIf(foldingEnabledProperty)
+                        .onChanged { checkbox ->
+                            foldUntrackedFilesProperty.set(checkbox.isSelected)
                         }
                 }
 
@@ -141,6 +152,7 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
                                                 foldingEnabledProperty,
                                                 foldDirectoriesProperty,
                                                 foldIgnoredFilesProperty,
+                                                foldUntrackedFilesProperty,
                                                 hideEmptyGroupsProperty,
                                                 hideAllGroupsProperty,
                                                 caseInsensitiveProperty,
@@ -193,6 +205,7 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
         foldingEnabledProperty.set(settings.foldingEnabled)
         foldDirectoriesProperty.set(settings.foldDirectories)
         foldIgnoredFilesProperty.set(settings.foldIgnoredFiles)
+        foldUntrackedFilesProperty.set(settings.foldUntrackedFiles)
         hideEmptyGroupsProperty.set(settings.hideEmptyGroups)
         hideAllGroupsProperty.set(settings.hideAllGroups)
         caseInsensitiveProperty.set(settings.caseInsensitive)

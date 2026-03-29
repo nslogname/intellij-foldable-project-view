@@ -29,6 +29,9 @@ class FoldableProjectSettings : FoldableProjectState, BaseState(), PersistentSta
     @get:OptionTag("HIDE_IGNORED_FILES")
     override var foldIgnoredFiles by property(true)
 
+    @get:OptionTag("FOLD_UNTRACKED_FILES")
+    override var foldUntrackedFiles by property(false)
+
     @get:OptionTag("FOLD_IN_ALL_DIRECTORIES")
     override var foldInAllDirectories by property(false)
 

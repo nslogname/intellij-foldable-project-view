@@ -52,19 +52,45 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
     // isAvailable() 结果只依赖 .git 目录是否存在，项目生命周期内不变，缓存一次
     @Volatile private var available: Boolean? = null
 
+    // git 仓库根目录，可能是 project.basePath 的父级（项目为子目录时）
+    @Volatile private var gitRoot: File? = null
+
     init {
         setupFileListener()
+        // findGitRoot 和所有文件 I/O 全部放到后台线程，避免阻塞 EDT（尤其在网络磁盘场景）。
+        // available 在后台完成前为 null，isAvailable() 返回 false；
+        // notifyChanged() 完成后触发视图刷新，届时 available 已确定。
         AppExecutorUtil.getAppExecutorService().execute {
-            loadAllGitignoreFiles()
-            loadGitInfoExclude()
-            loadGlobalGitignore()
-            ignoredPathsCache.clear()
-            notifyChanged()
+            try {
+                gitRoot = project.basePath?.let { findGitRoot(File(it)) }
+                available = gitRoot != null
+                loadAllGitignoreFiles()
+                loadGitInfoExclude()
+                loadGlobalGitignore()
+                ignoredPathsCache.clear()
+            } catch (e: Exception) {
+                LOG.warn("Failed to load gitignore files for project: ${project.name}", e)
+            } finally {
+                // 无论加载是否成功都发送通知，确保 IgnoreRulesChangedListener 触发并触发视图刷新
+                notifyChanged()
+            }
         }
     }
 
-    override fun isAvailable(): Boolean =
-        available ?: (project.basePath?.let { File("$it/.git").exists() } ?: false).also { available = it }
+    // available 在后台初始化完成前为 null，此时返回 false（规则尚未加载）
+    override fun isAvailable(): Boolean = available == true
+
+    /**
+     * 从 startDir 向上逐级查找包含 .git 目录的祖先目录（与 git 命令行行为一致）。
+     */
+    private fun findGitRoot(startDir: File): File? {
+        var dir: File? = startDir
+        while (dir != null) {
+            if (File(dir, ".git").exists()) return dir
+            dir = dir.parentFile
+        }
+        return null
+    }
 
     override fun isIgnored(file: VirtualFile): Boolean {
         if (disposed || project.isDisposed) return false
@@ -138,9 +164,21 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
 
     private fun processGitignoreChanges(events: List<VFileEvent>) {
         PerformanceMonitor.measureTime("processGitignoreChanges", "events=${events.size}") {
+            val projectBasePath = project.basePath ?: return@measureTime
+            val projectPath = File(projectBasePath).toPath()
+            val rootPath = gitRoot?.toPath()
             events.mapNotNull { it.file }
                 .filter { it.name == ".gitignore" }
-                .forEach { loadGitignoreFile(it) }
+                .forEach { vf ->
+                    val parentPath = vf.parent?.let { File(it.path).toPath() }
+                    // 父目录的 .gitignore（位于 project root 外部但在 git root 内）使用负深度加载
+                    if (parentPath != null && rootPath != null && !parentPath.startsWith(projectPath)) {
+                        val depthOffset = -(projectPath.nameCount - parentPath.nameCount)
+                        loadGitignoreFileWithDepth(vf, depthOffset)
+                    } else {
+                        loadGitignoreFile(vf)
+                    }
+                }
             rebuildSortedEntries()
             ignoredPathsCache.clear()
             notifyChanged()
@@ -154,7 +192,33 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
         val gitignoreFiles = mutableListOf<VirtualFile>()
         findGitignoreFiles(projectDir) { gitignoreFiles.add(it) }
         gitignoreFiles.forEach { loadGitignoreFile(it) }
+        loadParentDirectoryGitignoreFiles(projectBasePath)
         rebuildSortedEntries()
+    }
+
+    /**
+     * 加载位于 project root 与 git root 之间的父目录的 .gitignore 文件。
+     * 这些文件的规则对项目内所有文件生效，使用 depth=-N 确保被项目内层规则正确覆盖。
+     */
+    private fun loadParentDirectoryGitignoreFiles(projectBasePath: String) {
+        val root = gitRoot ?: return
+        val rootPath = root.toPath()
+        val projectPath = File(projectBasePath).toPath()
+        if (rootPath == projectPath) return
+        var dir = File(projectBasePath).parentFile ?: return
+        var depthOffset = -1
+        while (dir.toPath().startsWith(rootPath)) {
+            val gitignoreFile = File(dir, ".gitignore")
+            if (gitignoreFile.exists()) {
+                val vf = VirtualFileManager.getInstance().findFileByUrl("file://${gitignoreFile.absolutePath}")
+                if (vf != null) {
+                    loadGitignoreFileWithDepth(vf, depthOffset)
+                }
+            }
+            if (dir.toPath() == rootPath) break
+            dir = dir.parentFile ?: break
+            depthOffset--
+        }
     }
 
     private fun findGitignoreFiles(
@@ -193,9 +257,33 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
             val gitignorePath = PathUtils.getRelativePath(gitignoreFile.parent ?: return, project) ?: ""
             val depth = gitignorePath.count { it == '/' } + if (gitignorePath.isEmpty()) 0 else 1
             gitignoreRules[gitignoreFile] = GitignoreEntry(gitignorePath, depth, rules)
-            LOG.info("Loaded .gitignore with ${rules.size} rules: ${gitignoreFile.path}")
+            LOG.debug("Loaded .gitignore with ${rules.size} rules: ${gitignoreFile.path}")
         } catch (e: Exception) {
             LOG.warn("Failed to load .gitignore file: ${gitignoreFile.path}", e)
+        }
+    }
+
+    /**
+     * 加载父目录的 .gitignore，使用显式的负深度（浅于项目根），
+     * 确保父目录规则先匹配、被项目内层规则正确覆盖。
+     */
+    private fun loadGitignoreFileWithDepth(
+        gitignoreFile: VirtualFile,
+        depth: Int,
+    ) {
+        try {
+            val content =
+                ApplicationManager.getApplication().runReadAction(
+                    Computable {
+                        String(gitignoreFile.contentsToByteArray(), Charsets.UTF_8)
+                    },
+                )
+            val rules = parseGitignoreContent(content)
+            // 父目录的规则对所有项目文件生效，gitignorePath 置空以跳过路径前缀过滤
+            gitignoreRules[gitignoreFile] = GitignoreEntry("", depth, rules)
+            LOG.debug("Loaded parent .gitignore (depth=$depth) with ${rules.size} rules: ${gitignoreFile.path}")
+        } catch (e: Exception) {
+            LOG.warn("Failed to load parent .gitignore file: ${gitignoreFile.path}", e)
         }
     }
 
@@ -211,10 +299,10 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
 
     private fun loadGitInfoExclude() {
         try {
-            val projectBasePath = project.basePath ?: return
+            val gitRootPath = gitRoot?.absolutePath ?: project.basePath ?: return
             val excludeFile =
                 VirtualFileManager.getInstance()
-                    .findFileByUrl("file://$projectBasePath/.git/info/exclude")
+                    .findFileByUrl("file://$gitRootPath/.git/info/exclude")
             if (excludeFile != null && excludeFile.exists() && !excludeFile.isDirectory) {
                 val content =
                     ApplicationManager.getApplication().runReadAction(
