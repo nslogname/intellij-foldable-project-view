@@ -125,12 +125,14 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
         }
 
         try {
+            // hasActiveProvider() 结果在项目生命周期内不变（provider 由扩展点在启动时注册），提前捕获避免回调内重复迭代。
+            val hasActiveIgnoreProvider = ignoreRegistry.hasActiveProvider()
             ChangeListManager.getInstance(project).addChangeListListener(
                 object : ChangeListListener {
                     override fun changeListUpdateDone() {
                         val needsUntrackedRefresh = settings.foldUntrackedFiles
                         // foldIgnoredFiles：仅在无专有 provider（非 Git）时才依赖 ChangeListManager
-                        val needsIgnoredRefresh = settings.foldIgnoredFiles && !ignoreRegistry.hasActiveProvider()
+                        val needsIgnoredRefresh = settings.foldIgnoredFiles && !hasActiveIgnoreProvider
                         if (needsUntrackedRefresh || needsIgnoredRefresh) {
                             claimedFiles = null
                             debouncedRefreshProjectView()
