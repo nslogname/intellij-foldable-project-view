@@ -128,7 +128,10 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
             ChangeListManager.getInstance(project).addChangeListListener(
                 object : ChangeListListener {
                     override fun changeListUpdateDone() {
-                        if (settings.foldUntrackedFiles) {
+                        val needsUntrackedRefresh = settings.foldUntrackedFiles
+                        // foldIgnoredFiles：仅在无专有 provider（非 Git）时才依赖 ChangeListManager
+                        val needsIgnoredRefresh = settings.foldIgnoredFiles && !ignoreRegistry.hasActiveProvider()
+                        if (needsUntrackedRefresh || needsIgnoredRefresh) {
                             claimedFiles = null
                             debouncedRefreshProjectView()
                         }
@@ -150,13 +153,14 @@ class FoldableTreeStructureProvider(private val project: Project) : TreeStructur
                     object : BulkFileListener {
                         override fun after(events: List<VFileEvent>) {
                             val projectPath = project.basePath ?: return
-                            val hasStructuralChange = events.any { event ->
-                                event.path.startsWith("$projectPath/") && (
-                                    event is VFileDeleteEvent ||
-                                    event is VFileCreateEvent ||
-                                    event is VFileMoveEvent
-                                )
-                            }
+                            val hasStructuralChange =
+                                events.any { event ->
+                                    event.path.startsWith("$projectPath/") && (
+                                        event is VFileDeleteEvent ||
+                                            event is VFileCreateEvent ||
+                                            event is VFileMoveEvent
+                                    )
+                                }
                             if (hasStructuralChange) {
                                 claimedFiles = null
                                 debouncedRefreshProjectView()
