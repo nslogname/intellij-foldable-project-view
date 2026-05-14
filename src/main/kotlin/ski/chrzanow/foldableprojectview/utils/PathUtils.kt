@@ -22,27 +22,28 @@ object PathUtils {
     private val INVALID_PATTERN: Pattern = Pattern.compile("(?!.*)")
 
     /**
+     * 计算 filePath 相对于 basePath 的路径。
+     * 返回 null 表示 filePath 不在 basePath 之下；返回空串表示二者完全相同。
+     * 严格校验路径分隔符，避免 "/foo" 与 "/foobar" 误判为前缀关系。
+     */
+    fun relativizePath(
+        filePath: String,
+        basePath: String,
+    ): String? =
+        when {
+            !filePath.startsWith(basePath) -> null
+            filePath.length == basePath.length -> ""
+            filePath[basePath.length] == '/' -> filePath.substring(basePath.length + 1)
+            else -> null
+        }
+
+    /**
      * 获取文件相对于项目根目录的路径
      */
     fun getRelativePath(
         file: VirtualFile,
         project: Project,
-    ): String? {
-        val projectBasePath = project.basePath ?: return null
-        val filePath = file.path
-
-        return if (filePath.startsWith(projectBasePath)) {
-            if (filePath.length == projectBasePath.length) {
-                ""
-            } else if (filePath.length > projectBasePath.length && filePath[projectBasePath.length] == '/') {
-                filePath.substring(projectBasePath.length + 1)
-            } else {
-                null
-            }
-        } else {
-            null
-        }
-    }
+    ): String? = project.basePath?.let { relativizePath(file.path, it) }
 
     /**
      * 检查路径是否匹配 glob 模式

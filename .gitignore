@@ -7,3 +7,7 @@ logs/
 .intellijPlatform
 docs
 CLAUDE.md
+.code-review-graph
+.context-engine
+.jdkrc
+AGENTS.md

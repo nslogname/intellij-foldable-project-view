@@ -31,10 +31,6 @@ class PerformanceTest {
                 }
             }
 
-        println("LRUCache Performance:")
-        println("  Write $iterations items: ${writeTime}ms")
-        println("  Read $iterations items: ${readTime}ms")
-
         // 基本断言 - 操作应该在合理时间内完成
         assert(writeTime < 1000) { "Write performance too slow: ${writeTime}ms" }
         assert(readTime < 500) { "Read performance too slow: ${readTime}ms" }
@@ -69,9 +65,6 @@ class PerformanceTest {
                 }
             }
 
-        println("Glob Pattern Cache Performance:")
-        println("  ${patterns.size} patterns × ${testNames.size} names × $iterations iterations: ${cachedTime}ms")
-
         // 缓存后的性能应该很好
         assert(cachedTime < 100) { "Cached pattern matching too slow: ${cachedTime}ms" }
     }
@@ -100,14 +93,13 @@ class PerformanceTest {
     fun testConcurrentCounterPerformance() {
         val threads = 4
         val iterationsPerThread = 2500
-        val totalIterations = threads * iterationsPerThread
 
         val time =
             measureTimeMillis {
                 val threadList =
                     (1..threads).map { threadId ->
                         Thread {
-                            repeat(iterationsPerThread) { i ->
+                            repeat(iterationsPerThread) {
                                 PerformanceMonitor.incrementCounter("test_counter_$threadId")
                                 PerformanceMonitor.incrementCounter("shared_counter")
                             }
@@ -117,9 +109,6 @@ class PerformanceTest {
                 threadList.forEach { it.start() }
                 threadList.forEach { it.join() }
             }
-
-        println("Concurrent Counter Performance:")
-        println("  $threads threads × $iterationsPerThread increments = $totalIterations total: ${time}ms")
 
         // 并发计数器性能应该合理
         assert(time < 1000) { "Concurrent counter performance too slow: ${time}ms" }

@@ -1,12 +1,12 @@
 package ski.chrzanow.foldableprojectview.vcs.git
 
-import com.intellij.openapi.vfs.VirtualFile
 import java.util.regex.Pattern
 
 data class GitIgnoreRule(
     val isNegation: Boolean,
     val isDirectory: Boolean,
     private val regex: Pattern,
+    private val descendantRegex: Pattern?,
 ) {
     companion object {
         fun parse(line: String): GitIgnoreRule? {
@@ -23,54 +23,138 @@ data class GitIgnoreRule(
                 pattern = pattern.dropLast(1)
             }
 
-            val regex = convertToRegex(pattern)
-
-            return GitIgnoreRule(isNegation, isDirectory, regex)
-        }
-
-        private fun convertToRegex(pattern: String): Pattern {
-            var regex = pattern
-
-            regex =
-                regex
-                    .replace("\\", "\\\\")
-                    .replace(".", "\\.")
-                    .replace("+", "\\+")
-                    .replace("^", "\\^")
-                    .replace("$", "\\$")
-                    .replace("(", "\\(")
-                    .replace(")", "\\)")
-                    .replace("{", "\\{")
-                    .replace("}", "\\}")
-                    .replace("[", "\\[")
-                    .replace("]", "\\]")
-                    .replace("|", "\\|")
-
-            regex = regex.replace("**/", "(?:.*/)?")
-            regex = regex.replace("/**", "(?:/.*)?")
-            regex = regex.replace("*", "[^/]*")
-            regex = regex.replace("?", "[^/]")
-
-            regex =
-                if (regex.startsWith("/")) {
-                    "^${regex.substring(1)}$"
+            val regex = convertToRegex(pattern, false)
+            val descendantRegex =
+                if (isDirectory) {
+                    convertToRegex(pattern, true)
                 } else {
-                    "(?:^|.*/)" + regex + "$"
+                    null
                 }
 
-            return Pattern.compile(regex)
+            return GitIgnoreRule(isNegation, isDirectory, regex, descendantRegex)
+        }
+
+        private fun convertToRegex(
+            pattern: String,
+            matchDescendant: Boolean,
+        ): Pattern {
+            val anchored = pattern.startsWith("/")
+            val sb = StringBuilder()
+            var i = 0
+            val len = pattern.length
+
+            while (i < len) {
+                when {
+                    // Backslash escape: treat next char as literal
+                    pattern[i] == '\\' && i + 1 < len -> {
+                        val next = pattern[i + 1]
+                        if (next in ".*+?^\${}()|[]\\") sb.append('\\').append(next)
+                        else sb.append(next)
+                        i += 2
+                    }
+                    // Character class [...] — pass through verbatim, normalise [!→[^
+                    pattern[i] == '[' -> {
+                        val closeIdx = findCharClassEnd(pattern, i + 1)
+                        if (closeIdx < 0) {
+                            sb.append("\\[")
+                            i++
+                        } else {
+                            sb.append('[')
+                            i++
+                            if (i < len && pattern[i] == '!') {
+                                sb.append('^')
+                                i++
+                            }
+                            while (i <= closeIdx) {
+                                if (pattern[i] == '\\' && i + 1 <= closeIdx) {
+                                    sb.append('\\').append(pattern[i + 1])
+                                    i += 2
+                                } else {
+                                    sb.append(pattern[i])
+                                    i++
+                                }
+                            }
+                        }
+                    }
+                    // /** at end: match all files inside directory (includes the slash)
+                    pattern[i] == '/' && i + 1 < len && pattern[i + 1] == '*' &&
+                        i + 2 < len && pattern[i + 2] == '*' && i + 3 == len -> {
+                        sb.append("(?:/.*)?")
+                        i += 3
+                    }
+                    // **/ : match zero or more path components
+                    pattern[i] == '*' && i + 1 < len && pattern[i + 1] == '*' &&
+                        i + 2 < len && pattern[i + 2] == '/' -> {
+                        sb.append("(?:.*/)?")
+                        i += 3
+                    }
+                    // ** generic: match anything including /
+                    pattern[i] == '*' && i + 1 < len && pattern[i + 1] == '*' -> {
+                        sb.append(".*")
+                        i += 2
+                    }
+                    // Single *: match anything except /
+                    pattern[i] == '*' -> {
+                        sb.append("[^/]*")
+                        i++
+                    }
+                    // ?: match any single char except /
+                    pattern[i] == '?' -> {
+                        sb.append("[^/]")
+                        i++
+                    }
+                    // Regex special chars that need escaping ([ handled above)
+                    pattern[i] in ".+^$|(){}]" -> {
+                        sb.append('\\').append(pattern[i])
+                        i++
+                    }
+                    else -> {
+                        sb.append(pattern[i])
+                        i++
+                    }
+                }
+            }
+
+            val built = sb.toString()
+            val regexStr =
+                if (anchored) {
+                    val inner = if (built.startsWith("/")) built.substring(1) else built
+                    "^$inner${if (matchDescendant) "/.*" else ""}$"
+                } else {
+                    "(?:^|.*/)" + built + if (matchDescendant) "/.*$" else "$"
+                }
+
+            return Pattern.compile(regexStr)
+        }
+
+        /**
+         * 找到字符类 [...] 的闭合 ] 的索引（start 为 [ 之后的第一个字符位置）。
+         * 遵循 POSIX fnmatch：[! 或 [ 后紧跟的第一个 ] 视为字面量，不关闭类。
+         * 返回 -1 表示未找到闭合括号。
+         */
+        private fun findCharClassEnd(
+            pattern: String,
+            start: Int,
+        ): Int {
+            var i = start
+            if (i < pattern.length && pattern[i] == '!') i++
+            if (i < pattern.length && pattern[i] == ']') i++
+            while (i < pattern.length) {
+                when (pattern[i]) {
+                    ']' -> return i
+                    '\\' -> i += 2
+                    else -> i++
+                }
+            }
+            return -1
         }
     }
 
     fun matches(
-        file: VirtualFile,
         relativePath: String,
         gitignorePath: String = "",
+        targetIsDirectory: Boolean = false,
     ): Boolean {
-        if (isDirectory && !file.isDirectory) {
-            return false
-        }
-
         val pathToMatch =
             if (gitignorePath.isEmpty()) {
                 relativePath
@@ -78,10 +162,14 @@ data class GitIgnoreRule(
                 if (relativePath.startsWith("$gitignorePath/")) {
                     relativePath.substring(gitignorePath.length + 1)
                 } else {
-                    relativePath
+                    return false
                 }
             }
 
-        return regex.matcher(pathToMatch).matches()
+        if (!isDirectory) {
+            return regex.matcher(pathToMatch).matches()
+        }
+        return descendantRegex?.matcher(pathToMatch)?.matches() == true ||
+            targetIsDirectory && regex.matcher(pathToMatch).matches()
     }
 }

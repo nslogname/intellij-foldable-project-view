@@ -5,6 +5,41 @@
 
     <depends>com.intellij.modules.platform</depends>
 
+    <description><![CDATA[
+        <p>
+            Declutters the IntelliJ Project View by collapsing noise files
+            (build artifacts, configuration cruft, VCS-ignored files) into a single
+            expandable group — keeping your source folders front and center.
+        </p>
+
+        <h4>Features</h4>
+        <ul>
+            <li>Fold by custom <b>glob patterns</b> (<code>*.md</code>, <code>LICENSE*</code>, ...)</li>
+            <li>Fold <b>VCS-ignored files</b> (<code>.gitignore</code> / <code>.hgignore</code> / <code>svn:ignore</code>)</li>
+            <li>Fold <b>untracked files</b> not yet added to version control</li>
+            <li>Optional <b>fold in all directories</b> mode for nested folding</li>
+            <li>Native support for <b>Git</b>, <b>Mercurial</b>, <b>Subversion</b></li>
+            <li>Live preview in Settings; hot-reload on rule changes</li>
+        </ul>
+
+        <hr/>
+
+        <p>
+            通过把噪声文件（构建产物、配置文件、VCS 忽略文件等）折叠到可展开分组，
+            让 IntelliJ 项目视图保持简洁，源码目录始终居中。
+        </p>
+
+        <h4>功能</h4>
+        <ul>
+            <li>按自定义 <b>glob 模式</b>折叠（<code>*.md</code>、<code>LICENSE*</code> 等）</li>
+            <li>折叠 <b>VCS 忽略的文件</b>（<code>.gitignore</code> / <code>.hgignore</code> / <code>svn:ignore</code>）</li>
+            <li>折叠尚未纳入版本控制的<b>未追踪文件</b></li>
+            <li>可选 <b>"在所有目录中折叠"</b> 嵌套模式</li>
+            <li>原生支持 <b>Git</b>、<b>Mercurial</b>、<b>Subversion</b></li>
+            <li>设置页实时预览；规则变更热更新</li>
+        </ul>
+    ]]></description>
+
     <extensionPoints>
         <extensionPoint
                 name="vcsIgnoreProvider"
@@ -26,6 +61,10 @@
     <extensions defaultExtensionNs="ski.chrzanow.foldableprojectviewfix">
         <vcsIgnoreProvider
                 implementation="ski.chrzanow.foldableprojectview.vcs.git.GitIgnoreProviderFactory"/>
+        <vcsIgnoreProvider
+                implementation="ski.chrzanow.foldableprojectview.vcs.hg.MercurialIgnoreProviderFactory"/>
+        <vcsIgnoreProvider
+                implementation="ski.chrzanow.foldableprojectview.vcs.svn.SvnIgnoreProviderFactory"/>
     </extensions>
 
     <actions>
@@ -49,53 +88,79 @@
     <resource-bundle>messages.FoldableProjectView</resource-bundle>
 
     <change-notes><![CDATA[
-        <h3>1.2.5</h3>
+        <h3>1.3.1</h3>
+
+        <h4>Fixes</h4>
+        <ul>
+            <li><b>Eliminated project view flicker while editing</b> — The project tree no
+                longer briefly collapses and re-expands every time you save a file.</li>
+            <li><b>Skip unnecessary refreshes when VCS state hasn't changed</b> — With
+                "Hide untracked files" or "Hide ignored files" enabled, the project view
+                now only refreshes when the set of folded files actually changes, instead
+                of after every file save.</li>
+        </ul>
+
+        <hr/>
+
+        <h3>1.3.1 (中文)</h3>
+
+        <h4>修复</h4>
+        <ul>
+            <li><b>消除编辑文件时的项目视图闪动</b> — 保存文件时项目视图不再"短暂收起再展开"。</li>
+            <li><b>VCS 状态未变化时跳过无效刷新</b> — 启用"隐藏未追踪的文件"或"隐藏忽略的文件"时，
+                仅在折叠文件集合真正发生变化时才刷新项目视图，不再因为每次保存都重建整棵树。</li>
+        </ul>
+
+        <hr/>
+
+        <h3>1.3.0</h3>
 
         <h4>Features</h4>
         <ul>
-            <li><b>Hide untracked files</b> — New option to fold files not yet tracked by VCS
-                (equivalent to <code>git ls-files --others</code>). Works across all IntelliJ-supported VCS.</li>
-            <li><b>Universal VCS support for "Hide ignored files"</b> — SVN, Mercurial, Perforce, and other
-                IntelliJ-supported VCS now work with the "Hide ignored files" feature via
-                <code>ChangeListManager</code> fallback.</li>
+            <li><b>Mercurial support</b> — Native <code>.hgignore</code> parsing
+                (both <code>glob</code> and <code>regexp</code> syntaxes). "Hide ignored files"
+                now works out of the box in Mercurial repositories.</li>
+            <li><b>Subversion support</b> — Improved performance for "Hide ignored files"
+                in SVN working copies via a dedicated caching layer.</li>
         </ul>
 
         <h4>Fixes</h4>
         <ul>
-            <li><b>Fixed gitignore rule precedence</b> — <code>.git/info/exclude</code> was incorrectly
-                overriding directory-level <code>.gitignore</code> rules. Correct priority is now applied:
-                global → info/exclude → .gitignore (deeper wins).</li>
-            <li><b>Fixed potential UI freeze</b> — Recursive VFS scan in <code>ensureClaimedFiles()</code>
-                was blocking the EDT when <code>Fold in all directories</code> was enabled.
-                Now runs asynchronously on a background thread.</li>
-            <li><b>Fixed MessageBusConnection resource leak</b> — VFS listener in
-                <code>GitIgnoreProvider</code> now registers with a <code>Disposable</code> parent,
-                preventing connection leaks on project close.</li>
-            <li><b>Reduced per-render overhead</b> — <code>claimedPaths</code> is now cached alongside
-                <code>claimedFiles</code>, avoiding a <code>HashSet</code> rebuild on every project view
-                render in <code>Fold in all directories</code> mode.</li>
+            <li><b>Character-class patterns in .gitignore</b> — Patterns like
+                <code>[Tt]est</code>, <code>*.[oa]</code> and the POSIX negation
+                <code>[!abc]</code> were silently ignored. They now match correctly.</li>
+            <li><b>Faster project view in multi-module projects</b> — Eliminated repeated
+                module-root scanning on every render.</li>
+            <li><b>Faster startup</b> — Skips a slow Git command when your global ignore
+                file is already at a standard location.</li>
+            <li><b>Reduced UI lag during file scans</b> — Restored short-circuit evaluation
+                that was accidentally bypassing VCS queries; lower CPU on large folders.</li>
+            <li><b>Stack-overflow safety</b> — Replaced recursion with iteration when scanning
+                deeply nested directory trees.</li>
         </ul>
 
-        <h3>1.2.5</h3>
+        <hr/>
+
+        <h3>1.3.0 (中文)</h3>
 
         <h4>新功能</h4>
         <ul>
-            <li><b>隐藏未追踪文件</b> — 新增选项，可折叠尚未纳入版本控制的文件（等同于 <code>git add</code>
-                之前的新文件），支持所有 IntelliJ 支持的 VCS。</li>
-            <li><b>全局 VCS 支持（隐藏忽略文件）</b> — SVN、Mercurial、Perforce 等非 Git VCS 现可通过
-                <code>ChangeListManager</code> 回退路径使用"隐藏忽略文件"功能。</li>
+            <li><b>Mercurial 支持</b> — 原生解析 <code>.hgignore</code>（支持 <code>glob</code>
+                和 <code>regexp</code> 两种语法）。Mercurial 仓库现可直接使用"隐藏忽略文件"。</li>
+            <li><b>Subversion 支持</b> — 在 SVN 工作副本中"隐藏忽略文件"性能更优，
+                带专属缓存层。</li>
         </ul>
 
         <h4>修复</h4>
         <ul>
-            <li><b>修正 gitignore 规则优先级</b> — <code>.git/info/exclude</code> 错误地覆盖了目录级
-                <code>.gitignore</code> 规则，现已修正为 git 标准顺序：全局 → info/exclude → .gitignore（深层优先）。</li>
-            <li><b>修复潜在 UI 冻结</b> — 启用"在所有目录中折叠"时，<code>ensureClaimedFiles()</code>
-                的递归 VFS 扫描改为后台线程异步执行，不再阻塞 EDT。</li>
-            <li><b>修复 MessageBusConnection 资源泄漏</b> — <code>GitIgnoreProvider</code> 中的 VFS 监听器
-                现已正确注册父 <code>Disposable</code>，防止项目关闭时连接泄漏。</li>
-            <li><b>降低每次渲染开销</b> — 同步缓存 <code>claimedPaths</code>，避免在"所有目录折叠"模式下
-                每次视图渲染时重建路径 <code>HashSet</code>。</li>
+            <li><b>.gitignore 字符类模式</b> — <code>[Tt]est</code>、<code>*.[oa]</code>、
+                以及 POSIX 否定语法 <code>[!abc]</code> 之前完全不生效，现已正确匹配。</li>
+            <li><b>多模块项目视图响应更快</b> — 消除每次刷新时重复扫描模块根的开销。</li>
+            <li><b>启动更快</b> — 当全局忽略文件在标准位置时，跳过较慢的 Git 命令。</li>
+            <li><b>大目录浏览更流畅</b> — 修复条件求值意外退化导致的冗余 VCS 查询，
+                降低大文件夹下的 CPU 占用。</li>
+            <li><b>深层目录稳定性</b> — 用迭代替代递归，避免极深目录结构下的栈溢出。</li>
         </ul>
+
     ]]></change-notes>
 </idea-plugin>

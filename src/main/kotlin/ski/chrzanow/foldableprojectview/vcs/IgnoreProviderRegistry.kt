@@ -2,16 +2,16 @@ package ski.chrzanow.foldableprojectview.vcs
 
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.Service
-import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.vcs.changes.ChangeListManager
 import com.intellij.openapi.vfs.VirtualFile
+import ski.chrzanow.foldableprojectview.utils.taggedLogger
 
 @Service(Service.Level.PROJECT)
 class IgnoreProviderRegistry(private val project: Project) : Disposable {
     companion object {
-        private val LOG = Logger.getInstance(IgnoreProviderRegistry::class.java)
+        private val LOG = taggedLogger<IgnoreProviderRegistry>("vcs.registry")
 
         val EP_NAME: ExtensionPointName<VcsIgnoreProviderFactory> =
             ExtensionPointName.create("ski.chrzanow.foldableprojectviewfix.vcsIgnoreProvider")
@@ -23,13 +23,14 @@ class IgnoreProviderRegistry(private val project: Project) : Disposable {
     private val providers: List<VcsIgnoreProvider> by lazy { discoverProviders() }
 
     fun isIgnored(file: VirtualFile): Boolean {
-        if (providers.any { it.isAvailable() && it.isIgnored(file) }) return true
-        // 注意：此处再次调用 hasActiveProvider() 会对 providers 进行第二次迭代，
-        // 这是有意为之——providers 列表极短（通常只有 1 个），性能影响可忽略不计。
-        if (!hasActiveProvider()) {
-            return ChangeListManager.getInstance(project).isIgnoredFile(file)
+        var hasActive = false
+        for (provider in providers) {
+            if (provider.isAvailable()) {
+                hasActive = true
+                if (provider.isIgnored(file)) return true
+            }
         }
-        return false
+        return !hasActive && ChangeListManager.getInstance(project).isIgnoredFile(file)
     }
 
     fun hasActiveProvider(): Boolean = providers.any { it.isAvailable() }
@@ -50,21 +51,26 @@ class IgnoreProviderRegistry(private val project: Project) : Disposable {
     }
 
     private fun discoverProviders(): List<VcsIgnoreProvider> {
-        return try {
-            EP_NAME.getExtensionList(project)
-                .mapNotNull { factory ->
-                    try {
-                        factory.create(project).also {
-                            LOG.info("Registered VcsIgnoreProvider: ${it.id} (${it.displayName})")
+        val discovered =
+            try {
+                EP_NAME.getExtensionList(project)
+                    .mapNotNull { factory ->
+                        try {
+                            factory.create(project).also {
+                                LOG.info("Registered VcsIgnoreProvider: ${it.id} (${it.displayName})")
+                            }
+                        } catch (e: Exception) {
+                            LOG.warn("Failed to create VcsIgnoreProvider via ${factory::class.simpleName}", e)
+                            null
                         }
-                    } catch (e: Exception) {
-                        LOG.warn("Failed to create VcsIgnoreProvider via ${factory::class.simpleName}", e)
-                        null
                     }
-                }
-        } catch (e: Exception) {
-            LOG.warn("Failed to discover VcsIgnoreProvider extensions", e)
-            emptyList()
+            } catch (e: Exception) {
+                LOG.warn("Failed to discover VcsIgnoreProvider extensions", e)
+                emptyList()
+            }
+        if (discovered.isEmpty()) {
+            LOG.info("No VcsIgnoreProvider registered, will fall back to ChangeListManager.isIgnoredFile()")
         }
+        return discovered
     }
 }

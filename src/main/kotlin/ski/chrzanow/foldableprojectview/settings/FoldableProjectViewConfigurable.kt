@@ -8,10 +8,12 @@ import com.intellij.openapi.options.SearchableConfigurable
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
 import com.intellij.ui.OnePixelSplitter
-import com.intellij.ui.dsl.builder.*
+import com.intellij.ui.dsl.builder.bindSelected
+import com.intellij.ui.dsl.builder.bindText
+import com.intellij.ui.dsl.builder.panel
 import com.intellij.util.ui.tree.TreeUtil
 import ski.chrzanow.foldableprojectview.FoldableProjectViewBundle.message
-import ski.chrzanow.foldableprojectview.projectView.FoldableTreeStructureProvider
+import ski.chrzanow.foldableprojectview.projectView.FoldableTreeStructureProviderImpl
 import javax.swing.BorderFactory.createEmptyBorder
 
 class FoldableProjectViewConfigurable(private val project: Project) : SearchableConfigurable {
@@ -26,6 +28,9 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
     private val caseInsensitiveProperty = propertyGraph.lazyProperty { settings.caseInsensitive }
     private val foldInAllDirectoriesProperty = propertyGraph.lazyProperty { settings.foldInAllDirectories }
     private val patternsProperty = propertyGraph.lazyProperty { settings.patterns ?: "" }
+    private val previewProviderDisposable =
+        Disposer.newDisposable("Foldable Project View Preview Provider")
+    private var previewProviderDisposed = false
 
     private val settingsPanel by lazy {
         panel {
@@ -106,9 +111,9 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
                 }
 
                 row {
-                    checkBox("在所有目录中折叠")
+                    checkBox(message("foldableProjectView.settings.foldInAllDirectories"))
                         .bindSelected(settings::foldInAllDirectories)
-                        .comment("启用后，将在所有目录（不仅是模块根目录）中折叠文件。适用于子项目或子目录。")
+                        .comment(message("foldableProjectView.settings.foldInAllDirectories.comment"))
                         .enabledIf(foldingEnabledProperty)
                         .onChanged { checkbox ->
                             foldInAllDirectoriesProperty.set(checkbox.isSelected)
@@ -143,9 +148,18 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
                         override fun getProviders() =
                             try {
                                 listOf(
-                                    FoldableTreeStructureProvider(project).apply {
-                                        propertyGraph.afterPropagation {
+                                    FoldableTreeStructureProviderImpl(
+                                        project,
+                                        parentDisposable = previewProviderDisposable,
+                                        registerListeners = false,
+                                        refreshProjectViewAction = {
                                             updateFromRoot(true)
+                                        },
+                                    ).apply {
+                                        propertyGraph.afterPropagation {
+                                            if (!previewProviderDisposed) {
+                                                updateFromRoot(true)
+                                            }
                                         }
                                         withState(
                                             FoldableProjectState.fromGraphProperties(
@@ -216,6 +230,10 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
     override fun disposeUIResources() {
         if (projectViewLazy.isInitialized()) {
             Disposer.dispose(projectView)
+        }
+        if (!previewProviderDisposed) {
+            previewProviderDisposed = true
+            Disposer.dispose(previewProviderDisposable)
         }
     }
 

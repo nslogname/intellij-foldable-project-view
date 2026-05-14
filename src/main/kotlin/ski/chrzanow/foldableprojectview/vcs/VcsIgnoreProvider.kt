@@ -12,4 +12,9 @@ interface VcsIgnoreProvider : Disposable {
     fun isIgnored(file: VirtualFile): Boolean
 
     fun reindex()
+
+    /**
+     * 默认空实现：无需清理资源的 provider 可不必覆写。
+     */
+    override fun dispose() = Unit
 }
