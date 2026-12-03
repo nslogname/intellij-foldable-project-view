@@ -1,50 +1,98 @@
-# Foldable Project View
+<div align="center">
 
-![Build](https://github.com/hsz/intellij-foldable-projectview/workflows/Build/badge.svg)
-[![Version](https://img.shields.io/jetbrains/plugin/v/17288.svg)](https://plugins.jetbrains.com/plugin/17288)
-[![Downloads](https://img.shields.io/jetbrains/plugin/d/17288.svg)](https://plugins.jetbrains.com/plugin/17288)
+# Foldable Project View Fix
 
-<!-- Plugin description -->
+**Declutter your IntelliJ Project View — fold config cruft, build artifacts, VCS-ignored & untracked files into clean expandable groups.**
 
-The Foldable Project View is a plugin for the IntelliJ-based IDEs that lets you fold files located in the root of your project.
+[![IntelliJ Platform](https://img.shields.io/badge/IntelliJ%20Platform-2024.3%20--%202026.3-000000?style=flat-square&logo=intellijidea)](https://github.com/nslogname/intellij-foldable-project-view/releases)
+[![Kotlin](https://img.shields.io/badge/Kotlin-JVM%2021-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![CI](https://github.com/nslogname/intellij-foldable-project-view/actions/workflows/ci.yml/badge.svg)](https://github.com/nslogname/intellij-foldable-project-view/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
 
-Available features:
-- Fold matching root elements of the project modules in the Project View
-- Enable/disable folding via Preferences or Project View options menu
-- Optionally fold directories
-- Hide empty groups
-- Hide all groups
-- Case-insensitive matching
-- Live ProjectView preview
+**English** | [简体中文](README.zh-CN.md)
 
-## Demo
+</div>
 
-<img src="https://github.com/hsz/intellij-foldable-projectview/raw/main/.github/readme/foldable-projectview.gif" alt="Foldable Project View Demo" />
+---
 
-<!-- Plugin description end -->
+## Overview
 
-## Screenshots
+**Foldable Project View Fix** is a maintained, enhanced derivative of the classic [Foldable Project View](https://github.com/hsz/intellij-foldable-projectview) plugin for IntelliJ-based IDEs (`2024.3` – `2026.3`).
 
-### Project View
-![Project View](.github/readme/project-view.png)
+It collapses noisy root or nested files (build artifacts, config files, VCS-ignored files, and untracked files) into clean expandable groups inside the Project View so your source code stays front and center.
 
-### Preferences
-![Preferences](.github/readme/preferences.png)
+---
+
+## Features & Enhancements
+
+- **Custom Glob Folding** — Fold files and directories matching flexible glob patterns (`*.md`, `LICENSE*`, `[Tt]est`, `*.[oa]`, POSIX negation `[!abc]`, recursive patterns).
+- **Multi-VCS Ignore Support** — Native ignore rule parsing and caching for:
+  - **Git** (`.gitignore` + global `core.excludesfile`, cached to avoid repeated `git` invocations)
+  - **Mercurial** (`.hgignore` with both `glob` and `regexp` syntaxes)
+  - **Subversion** (`svn:ignore` with dedicated caching layer)
+  - Universal `ChangeListManager` fallback for other VCS providers
+- **Fold Untracked Files** — Optionally fold files not yet added to version control.
+- **Nested Directory Folding** — Toggle **"Fold in all directories"** to apply rules recursively beyond project roots.
+- **Zero-Flicker Project View Refresh** — Only triggers a tree refresh when the set of folded files actually changes, eliminating tree collapse/expand flicker on file save.
+- **High-Performance Scanning** — Iterative directory traversal (stack-overflow safe), cached module roots, and short-circuit VCS checks for large multi-module repositories.
+- **Live Settings Preview & Bilingual UI** — Preview folding rules live in IDE Settings, with English & Simplified Chinese localization.
+
+---
 
 ## Installation
 
-- Using IDE built-in plugin system:
-  
-  <kbd>Settings/Preferences</kbd> > <kbd>Plugins</kbd> > <kbd>Marketplace</kbd> > <kbd>Search for "Foldable Project View"</kbd> >
-  <kbd>Install Plugin</kbd>
-  
-- Manually:
+### Option 1: Install from GitHub Releases (Recommended)
 
-  Download the [latest release](https://github.com/hsz/intellij-foldable-projectview/releases/latest) and install it manually using
-  <kbd>Settings/Preferences</kbd> > <kbd>Plugins</kbd> > <kbd>⚙️</kbd> > <kbd>Install plugin from disk...</kbd>
+1. Download the latest `intellij-foldable-project-view-*.zip` from [**GitHub Releases**](https://github.com/nslogname/intellij-foldable-project-view/releases/latest).
+2. In your IntelliJ-based IDE, open **Settings / Preferences → Plugins → ⚙️ → Install Plugin from Disk...**.
+3. Select the downloaded `.zip` archive and restart the IDE.
 
+### Option 2: Build from Source
+
+Requires **JDK 21**.
+
+```bash
+git clone https://github.com/nslogname/intellij-foldable-project-view.git
+cd intellij-foldable-project-view
+
+# Build plugin distribution zip (output in build/distributions/)
+./gradlew buildPlugin
+```
 
 ---
-Plugin based on the [IntelliJ Platform Plugin Template][template].
 
-[template]: https://github.com/JetBrains/intellij-platform-plugin-template
+## Development & Code Quality
+
+This repository enforces Kotlin code style via **ktlint** and runs automated tests on every push and pull request.
+
+```bash
+# Run Kotlin style checks
+./gradlew ktlintCheck
+
+# Auto-format Kotlin files
+./gradlew ktlintFormat
+
+# Run unit tests
+./gradlew test
+
+# Launch a sandbox IntelliJ IDEA instance with the plugin loaded
+./gradlew runIde
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+
+---
+
+## Acknowledgements & Credits
+
+This project is deeply inspired by and derived from [**intellij-foldable-projectview**](https://github.com/hsz/intellij-foldable-projectview) by [**Jakub Chrzanowski (`hsz`)**](https://github.com/hsz).
+
+Sincere thanks to Jakub Chrzanowski and all contributors of the original plugin for creating the idea, architecture, and foundation of Foldable Project View. This fork/fix edition builds upon that work to maintain compatibility with modern IntelliJ Platform releases (`2024.3`–`2026.3`), add multi-VCS ignore engines (Git / Mercurial / SVN), fix glob edge cases, and eliminate Project View refresh flicker.
+
+Also built using the [IntelliJ Platform Gradle Plugin](https://github.com/JetBrains/intellij-platform-gradle-plugin).
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE), retaining original attribution to Jakub Chrzanowski.

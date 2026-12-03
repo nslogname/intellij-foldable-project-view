@@ -67,6 +67,7 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
 
     // git config core.excludesfile 的结果在会话期间不变，只需执行一次 git 进程
     @Volatile private var cachedExcludesFile: String? = null
+
     @Volatile private var excludesFileChecked = false
 
     init {

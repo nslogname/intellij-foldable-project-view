@@ -11,3 +11,5 @@ CLAUDE.md
 .context-engine
 .jdkrc
 AGENTS.md
+.DS_Store
+*.log

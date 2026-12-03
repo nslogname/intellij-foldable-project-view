@@ -48,8 +48,11 @@ data class GitIgnoreRule(
                     // Backslash escape: treat next char as literal
                     pattern[i] == '\\' && i + 1 < len -> {
                         val next = pattern[i + 1]
-                        if (next in ".*+?^\${}()|[]\\") sb.append('\\').append(next)
-                        else sb.append(next)
+                        if (next in ".*+?^\${}()|[]\\") {
+                            sb.append('\\').append(next)
+                        } else {
+                            sb.append(next)
+                        }
                         i += 2
                     }
                     // Character class [...] — pass through verbatim, normalise [!→[^
