@@ -4,7 +4,9 @@
 
 **Declutter your IntelliJ Project View — fold config cruft, build artifacts, VCS-ignored & untracked files into clean expandable groups.**
 
-[![IntelliJ Platform](https://img.shields.io/badge/IntelliJ%20Platform-2024.3%20--%202026.3-000000?style=flat-square&logo=intellijidea)](https://github.com/nslogname/intellij-foldable-project-view/releases)
+[![JetBrains Marketplace](https://img.shields.io/jetbrains/plugin/v/29930.svg?style=flat-square&label=Marketplace&logo=jetbrains)](https://plugins.jetbrains.com/plugin/29930-foldable-project-view-fix)
+[![Downloads](https://img.shields.io/jetbrains/plugin/d/29930.svg?style=flat-square&label=Downloads)](https://plugins.jetbrains.com/plugin/29930-foldable-project-view-fix)
+[![IntelliJ Platform](https://img.shields.io/badge/IntelliJ%20Platform-2024.3%20--%202026.3-000000?style=flat-square&logo=intellijidea)](https://plugins.jetbrains.com/plugin/29930-foldable-project-view-fix)
 [![Kotlin](https://img.shields.io/badge/Kotlin-JVM%2021-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![CI](https://github.com/nslogname/intellij-foldable-project-view/actions/workflows/ci.yml/badge.svg)](https://github.com/nslogname/intellij-foldable-project-view/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
@@ -41,13 +43,18 @@ It collapses noisy root or nested files (build artifacts, config files, VCS-igno
 
 ## Installation
 
-### Option 1: Install from GitHub Releases (Recommended)
+### Option 1: Install from JetBrains Marketplace (Recommended)
 
-1. Download the latest `intellij-foldable-project-view-*.zip` from [**GitHub Releases**](https://github.com/nslogname/intellij-foldable-project-view/releases/latest).
+- **Inside your IDE**: Open **Settings / Preferences → Plugins → Marketplace**, search for **`Foldable Project View Fix`**, and click **Install**.
+- **Web page**: Visit [**JetBrains Marketplace — Foldable Project View Fix**](https://plugins.jetbrains.com/plugin/29930-foldable-project-view-fix).
+
+### Option 2: Install from GitHub Releases
+
+1. Download the latest `Foldable Project View Fix-*.zip` from [**GitHub Releases**](https://github.com/nslogname/intellij-foldable-project-view/releases/latest).
 2. In your IntelliJ-based IDE, open **Settings / Preferences → Plugins → ⚙️ → Install Plugin from Disk...**.
 3. Select the downloaded `.zip` archive and restart the IDE.
 
-### Option 2: Build from Source
+### Option 3: Build from Source
 
 Requires **JDK 21**.
 

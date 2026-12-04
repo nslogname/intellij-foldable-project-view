@@ -4,7 +4,9 @@
 
 **让 IntelliJ 项目视图保持清爽 — 将配置文件、构建产物、VCS 忽略文件与未追踪文件折叠为可展开分组。**
 
-[![IntelliJ Platform](https://img.shields.io/badge/IntelliJ%20Platform-2024.3%20--%202026.3-000000?style=flat-square&logo=intellijidea)](https://github.com/nslogname/intellij-foldable-project-view/releases)
+[![JetBrains Marketplace](https://img.shields.io/jetbrains/plugin/v/29930.svg?style=flat-square&label=Marketplace&logo=jetbrains)](https://plugins.jetbrains.com/plugin/29930-foldable-project-view-fix)
+[![Downloads](https://img.shields.io/jetbrains/plugin/d/29930.svg?style=flat-square&label=Downloads)](https://plugins.jetbrains.com/plugin/29930-foldable-project-view-fix)
+[![IntelliJ Platform](https://img.shields.io/badge/IntelliJ%20Platform-2024.3%20--%202026.3-000000?style=flat-square&logo=intellijidea)](https://plugins.jetbrains.com/plugin/29930-foldable-project-view-fix)
 [![Kotlin](https://img.shields.io/badge/Kotlin-JVM%2021-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![CI](https://github.com/nslogname/intellij-foldable-project-view/actions/workflows/ci.yml/badge.svg)](https://github.com/nslogname/intellij-foldable-project-view/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
@@ -41,13 +43,18 @@
 
 ## 安装方式
 
-### 方式一：从 GitHub Releases 安装（推荐）
+### 方式一：从 JetBrains 插件市场安装（推荐）
 
-1. 前往 [**GitHub Releases**](https://github.com/nslogname/intellij-foldable-project-view/releases/latest) 下载最新的 `intellij-foldable-project-view-*.zip`。
+- **IDE 内安装**：打开 **Settings / Preferences → Plugins → Marketplace**，搜索 **`Foldable Project View Fix`** 并点击 **Install**；
+- **网页直达**：访问 [**JetBrains Marketplace — Foldable Project View Fix**](https://plugins.jetbrains.com/plugin/29930-foldable-project-view-fix)。
+
+### 方式二：从 GitHub Releases 手动安装
+
+1. 前往 [**GitHub Releases**](https://github.com/nslogname/intellij-foldable-project-view/releases/latest) 下载最新的 `Foldable Project View Fix-*.zip`。
 2. 在 IntelliJ 系列 IDE 中打开 **Settings / Preferences → Plugins → ⚙️ → Install Plugin from Disk...**。
 3. 选择下载的 `.zip` 安装包并重启 IDE。
 
-### 方式二：源码构建
+### 方式三：源码构建
 
 需提前安装 **JDK 21**。
 
