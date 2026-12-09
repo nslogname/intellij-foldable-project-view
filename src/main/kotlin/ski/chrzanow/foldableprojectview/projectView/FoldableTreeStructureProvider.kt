@@ -9,7 +9,9 @@ import com.intellij.ide.projectView.impl.nodes.PsiFileNode
 import com.intellij.ide.util.treeView.AbstractTreeNode
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.components.service
+import com.intellij.openapi.fileTypes.FileTypeRegistry
 import com.intellij.openapi.module.ModuleManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.roots.ModuleRootEvent
@@ -21,10 +23,12 @@ import com.intellij.openapi.vcs.changes.ChangeListManager
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.vfs.VirtualFileManager
 import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.events.VFileCopyEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileCreateEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileDeleteEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileEvent
 import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
+import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent
 import com.intellij.util.concurrency.AppExecutorUtil
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettings
 import ski.chrzanow.foldableprojectview.settings.FoldableProjectSettingsListener
@@ -69,6 +73,10 @@ class FoldableTreeStructureProviderImpl(
 ) : TreeStructureProvider {
     companion object {
         private val LOG = taggedLogger<FoldableTreeStructureProviderImpl>("tree")
+
+        // VCS 状态快照中区分 unversioned / ignored 的键前缀（同一路径在两种状态间切换也应视为变化）
+        private const val UNVERSIONED_KEY_PREFIX = "U:"
+        private const val IGNORED_KEY_PREFIX = "I:"
     }
 
     private val settings: FoldableProjectSettings by lazy {
@@ -104,6 +112,9 @@ class FoldableTreeStructureProviderImpl(
     private val scheduledRootRebuilds = ConcurrentHashMap<String, Long>()
     private val claimedRebuildToken = AtomicLong(0)
 
+    // 保证"校验重建令牌 → 写入认领缓存"与 invalidateClaimedFiles() 互斥，防止失效后写回过期结果
+    private val claimedLock = Any()
+
     // 所有已认领路径的扁平集合，避免 suppressClaimedItems() 做 O(n×m) 嵌套迭代
     @Volatile
     private var allClaimedPaths: Set<String> = emptySet()
@@ -113,7 +124,7 @@ class FoldableTreeStructureProviderImpl(
 
     // ChangeListListener 去重快照：记录上次回调时"应被折叠的文件路径集合（按模块根分组）"。
     // 用于在每次 ChangeListManager 状态刷新后，判断折叠结果是否真正变化，避免无效刷新。
-    private val lastFoldableSnapshot = AtomicReference<Map<String, Set<String>>>(emptyMap())
+    private val lastFoldableSnapshot = AtomicReference<Set<String>>(emptySet())
 
     @Volatile
     private var disposed = false
@@ -210,7 +221,7 @@ class FoldableTreeStructureProviderImpl(
                         // 去重：ChangeListManager 在每次文件保存后都会回调，但绝大多数场景下
                         // "应被折叠的文件集合"并未实际变化。先与上次快照比对，相同则跳过刷新，
                         // 避免无意义的整树重建带来的视觉闪动。
-                        val snapshot = computeFoldableSnapshot()
+                        val snapshot = computeFoldableSnapshot(needsUntrackedRefresh, needsIgnoredRefresh)
                         val previous = lastFoldableSnapshot.getAndSet(snapshot)
                         if (snapshot == previous) return
                         invalidateClaimedFiles()
@@ -232,10 +243,7 @@ class FoldableTreeStructureProviderImpl(
                         val prefix = "$projectPath/"
                         val hasStructuralChange =
                             events.any { event ->
-                                if (event !is VFileDeleteEvent &&
-                                    event !is VFileCreateEvent &&
-                                    event !is VFileMoveEvent
-                                ) {
+                                if (!isStructuralEvent(event)) {
                                     return@any false
                                 }
                                 val path = event.path
@@ -250,6 +258,17 @@ class FoldableTreeStructureProviderImpl(
             )
         }
     }
+
+    /**
+     * 会改变"哪些文件应被折叠"的 VFS 事件：增 / 删 / 移动 / 复制 / 重命名。
+     * 重命名（PROP_NAME）会改变 pattern 匹配结果，复制会产生新文件但不发 VFileCreateEvent。
+     */
+    private fun isStructuralEvent(event: VFileEvent): Boolean =
+        event is VFileDeleteEvent ||
+            event is VFileCreateEvent ||
+            event is VFileMoveEvent ||
+            event is VFileCopyEvent ||
+            (event is VFilePropertyChangeEvent && event.propertyName == VirtualFile.PROP_NAME)
 
     /**
      * 过滤掉不会影响项目视图折叠结果、但会被 IDE 频繁触发的"噪声"事件路径：
@@ -269,36 +288,60 @@ class FoldableTreeStructureProviderImpl(
     }
 
     /**
-     * 计算"当前所有模块根的直接子节点中，应被折叠的项的路径集合"快照。
+     * 计算 ChangeListListener 回调的去重快照：仅当结果与上次快照不同才触发刷新。
      *
-     * 仅复用 [filterFoldableNodes] 的判定语义（按 pattern / ignored / untracked 任一命中），
-     * 直接在 [VirtualFile] 层面计算以避免依赖 AbstractTreeNode 上下文（ChangeListListener 回调
-     * 在后台线程触发，没有 IDE 提供的节点视图）。
+     * - foldInAllDirectories=false：只有模块根的直接子节点会被折叠，快照为其中"应被折叠项"的路径集合。
+     *   复用 [filterFoldableNodes] 的判定语义，直接在 [VirtualFile] 层面计算（回调在后台线程，无节点上下文）。
+     * - foldInAllDirectories=true：任意深度的文件都可能被折叠，逐层扫描代价过高，
+     *   改用 ChangeListManager 自身维护的 unversioned / ignored 路径集合，任意层级的状态变化都能被感知。
      *
-     * 用作 ChangeListListener 回调的去重依据：仅当结果与上次快照不同才触发刷新。
+     * @param needsUntracked 是否需要感知 unversioned 状态变化
+     * @param needsIgnored 是否需要感知 ignored 状态变化
+     * @return 快照集合；项目已关闭或计算失败时返回空集合
      */
-    private fun computeFoldableSnapshot(): Map<String, Set<String>> {
-        if (project.isDisposed || disposed) return emptyMap()
+    private fun computeFoldableSnapshot(
+        needsUntracked: Boolean,
+        needsIgnored: Boolean,
+    ): Set<String> {
+        if (project.isDisposed || disposed) return emptySet()
         return try {
-            ApplicationManager.getApplication().runReadAction(
-                com.intellij.openapi.util.Computable {
-                    val patterns = getProcessedPatterns()
-                    val moduleRoots =
-                        ModuleManager.getInstance(project).modules
-                            .asSequence()
-                            .flatMap { ModuleRootManager.getInstance(it).contentRoots.asSequence() }
-                            .filter { it.isValid && it.isDirectory }
-                            .distinctBy { it.path }
-                            .toList()
-                    moduleRoots.associate { root ->
-                        root.path to collectFoldablePathsAtRoot(root, patterns)
-                    }
-                },
-            )
+            if (state.foldInAllDirectories) {
+                computeVcsStatusSnapshot(needsUntracked, needsIgnored)
+            } else {
+                computeRootChildrenSnapshot()
+            }
         } catch (e: Throwable) {
             LOG.debug("computeFoldableSnapshot failed", e)
-            emptyMap()
+            emptySet()
         }
+    }
+
+    private fun computeRootChildrenSnapshot(): Set<String> =
+        ApplicationManager.getApplication().runReadAction(
+            com.intellij.openapi.util.Computable {
+                val patterns = getProcessedPatterns()
+                ModuleManager.getInstance(project).modules
+                    .asSequence()
+                    .flatMap { ModuleRootManager.getInstance(it).contentRoots.asSequence() }
+                    .filter { it.isValid && it.isDirectory }
+                    .distinctBy { it.path }
+                    .flatMapTo(hashSetOf()) { root -> collectFoldablePathsAtRoot(root, patterns) }
+            },
+        )
+
+    private fun computeVcsStatusSnapshot(
+        needsUntracked: Boolean,
+        needsIgnored: Boolean,
+    ): Set<String> {
+        val changeListManager = ChangeListManager.getInstance(project)
+        val result = hashSetOf<String>()
+        if (needsUntracked) {
+            changeListManager.unversionedFilesPaths.mapTo(result) { UNVERSIONED_KEY_PREFIX + it.path }
+        }
+        if (needsIgnored) {
+            changeListManager.ignoredFilePaths.mapTo(result) { IGNORED_KEY_PREFIX + it.path }
+        }
+        return result
     }
 
     private fun collectFoldablePathsAtRoot(
@@ -307,17 +350,34 @@ class FoldableTreeStructureProviderImpl(
     ): Set<String> {
         val result = hashSetOf<String>()
         for (child in root.children) {
-            if (!child.isValid) continue
-            if (child.isDirectory && !state.foldDirectories) continue
-            val name = if (state.caseInsensitive) child.name.lowercase() else child.name
-            val nameMatches = patterns.isNotEmpty() && patterns.any { matchesGlobPattern(it, name) }
-            val ignoredMatches = state.foldIgnoredFiles && isIgnoredVirtualFile(child)
-            val untrackedMatches = state.foldUntrackedFiles && isUntrackedVirtualFile(child)
-            if (nameMatches || ignoredMatches || untrackedMatches) {
+            if (child.isValid && isFoldableFile(child, patterns)) {
                 result.add(child.path)
             }
         }
         return result
+    }
+
+    /**
+     * 判定单个文件 / 目录是否应被折叠（pattern / ignored / untracked 任一命中）。
+     *
+     * "折叠目录"开关只约束 pattern 匹配；ignored / untracked 状态对目录同样生效——
+     * 命中的目录整体进入折叠组，不会被拆散成其内部的单个文件。
+     *
+     * @param file 待判定的文件或目录
+     * @param patterns 预处理后的 glob 模式列表
+     * @return 应被折叠返回 true
+     */
+    private fun isFoldableFile(
+        file: VirtualFile,
+        patterns: List<String>,
+    ): Boolean {
+        val canMatchPattern = patterns.isNotEmpty() && (!file.isDirectory || state.foldDirectories)
+        if (canMatchPattern) {
+            val name = if (state.caseInsensitive) file.name.lowercase() else file.name
+            if (patterns.any { matchesGlobPattern(it, name) }) return true
+        }
+        return (state.foldIgnoredFiles && isIgnoredVirtualFile(file)) ||
+            (state.foldUntrackedFiles && isUntrackedVirtualFile(file))
     }
 
     override fun modify(
@@ -391,16 +451,22 @@ class FoldableTreeStructureProviderImpl(
         return newPatterns
     }
 
-    private fun invalidateClaimedFiles() {
-        claimedRebuildToken.incrementAndGet()
-        claimedByRoot.clear()
-        scheduledRootRebuilds.clear()
-        allClaimedPaths = emptySet()
+    /**
+     * 清空认领缓存，下次 modify() 时按当前状态重建。设置预览在状态变化后也需调用。
+     */
+    fun invalidateClaimedFiles() {
+        synchronized(claimedLock) {
+            claimedRebuildToken.incrementAndGet()
+            claimedByRoot.clear()
+            scheduledRootRebuilds.clear()
+            allClaimedPaths = emptySet()
+        }
     }
 
     /**
      * 从 children 中过滤出"应被折叠"的节点（按 pattern / ignored / untracked 三种条件之一匹配）。
      * 仅在 foldInAllDirectories=false 路径上调用，处理模块根直接子节点。
+     * 与 [isFoldableFile] 语义一致："折叠目录"开关只约束 pattern 匹配，ignored / untracked 目录整体折叠。
      *
      * 三个匹配条件用 short-circuit `||` 串联：一旦 pattern 命中即不再调用后续 VCS 查询，
      * 显著降低高频路径的计算量。
@@ -409,9 +475,9 @@ class FoldableTreeStructureProviderImpl(
         PerformanceMonitor.measureTime("filterFoldableNodes", { "nodes=${children.size}" }) {
             val patterns = getProcessedPatterns()
             children
-                .filter { it is PsiFileNode || (it is PsiDirectoryNode && state.foldDirectories) }
+                .filter { it is PsiFileNode || it is PsiDirectoryNode }
                 .filter { node ->
-                    matchesPattern(node, patterns) ||
+                    ((node is PsiFileNode || state.foldDirectories) && matchesPattern(node, patterns)) ||
                         (state.foldIgnoredFiles && isIgnoredNode(node)) ||
                         (state.foldUntrackedFiles && isUntrackedNode(node))
                 }
@@ -463,16 +529,15 @@ class FoldableTreeStructureProviderImpl(
         viewSettings: ViewSettings?,
         project: Project,
     ): Collection<AbstractTreeNode<*>> {
-        val claimed = ensureClaimedFiles(rootVf)
-        val files = claimed?.files.orEmpty()
-        val paths = claimed?.paths.orEmpty()
+        // 缓存未就绪时原样返回，避免空组一闪而过；重建完成后会触发刷新
+        val claimed = ensureClaimedFiles(rootVf) ?: return children
+        val files = claimed.files
         if (files.isEmpty() && state.hideEmptyGroups) return children
         val remaining =
             children.filter { node ->
-                (node as? ProjectViewNode<*>)?.virtualFile?.path !in paths
+                (node as? ProjectViewNode<*>)?.virtualFile?.path !in claimed.paths
             }
         if (state.hideAllGroups) return remaining
-        if (files.isEmpty()) return remaining
         return remaining + FoldableProjectViewNode(project, viewSettings, files, rootVf.path)
     }
 
@@ -493,10 +558,15 @@ class FoldableTreeStructureProviderImpl(
     }
 
     private fun refreshProjectView() {
-        ApplicationManager.getApplication().invokeLater {
-            if (project.isDisposed || disposed) return@invokeLater
-            refreshProjectViewAction()
-        }
+        // 仅刷新树 UI、不修改模型，可在任意模态下执行；设置预览位于模态对话框中，
+        // 默认的 NON_MODAL 会把异步重建后的刷新推迟到对话框关闭，导致"所有目录折叠"预览不生效
+        ApplicationManager.getApplication().invokeLater(
+            {
+                if (project.isDisposed || disposed) return@invokeLater
+                refreshProjectViewAction()
+            },
+            ModalityState.any(),
+        )
     }
 
     private fun debouncedRefreshProjectView() {
@@ -507,30 +577,50 @@ class FoldableTreeStructureProviderImpl(
 
     /**
      * 迭代扫描 VirtualFile 树，收集所有匹配项到 result。
-     * 找到匹配项后不再下钻其子树（匹配目录展开后自然显示内容）。
+     * 找到匹配项后不再下钻其子树（匹配目录整体进入折叠组，展开后自然显示内容）。
      * 使用显式队列代替递归，避免极深目录结构导致 StackOverflowError。
+     *
+     * 每个目录在独立的短读锁内处理：既满足后台线程访问 VFS 的读锁要求，又不长时间阻塞写操作。
+     * IDE 全局忽略列表中的文件（.git / .svn / .hg 等，Settings → Editor → File Types → Ignored）
+     * 不会出现在项目视图中，直接跳过，避免把 VCS 元数据目录整棵加载进 VFS。
+     *
+     * @return 扫描完成返回 true；provider 已销毁导致中途放弃返回 false
      */
     private fun collectAllMatched(
         root: VirtualFile,
         patterns: List<String>,
         result: MutableSet<VirtualFile>,
-    ) {
+    ): Boolean {
+        val fileTypeRegistry = FileTypeRegistry.getInstance()
         val queue = ArrayDeque<VirtualFile>()
         queue.add(root)
         while (queue.isNotEmpty()) {
+            if (disposed || project.isDisposed) return false
             val dir = queue.removeFirst()
-            for (child in dir.children) {
-                if (!child.isValid) continue
-                val name = if (state.caseInsensitive) child.name.lowercase() else child.name
-                val nameMatches = patterns.isNotEmpty() && patterns.any { matchesGlobPattern(it, name) }
-                val ignoredMatches = state.foldIgnoredFiles && isIgnoredVirtualFile(child)
-                val untrackedMatches = state.foldUntrackedFiles && isUntrackedVirtualFile(child)
-                val canMatch = !child.isDirectory || state.foldDirectories
-                if (canMatch && (nameMatches || ignoredMatches || untrackedMatches)) {
-                    result.add(child)
-                } else if (child.isDirectory) {
-                    queue.add(child)
-                }
+            ApplicationManager.getApplication().runReadAction(
+                Runnable {
+                    if (dir.isValid) {
+                        scanDirectory(dir, patterns, fileTypeRegistry, result, queue)
+                    }
+                },
+            )
+        }
+        return true
+    }
+
+    private fun scanDirectory(
+        dir: VirtualFile,
+        patterns: List<String>,
+        fileTypeRegistry: FileTypeRegistry,
+        result: MutableSet<VirtualFile>,
+        queue: ArrayDeque<VirtualFile>,
+    ) {
+        for (child in dir.children) {
+            if (!child.isValid || fileTypeRegistry.isFileIgnored(child)) continue
+            if (isFoldableFile(child, patterns)) {
+                result.add(child)
+            } else if (child.isDirectory) {
+                queue.add(child)
             }
         }
     }
@@ -555,21 +645,24 @@ class FoldableTreeStructureProviderImpl(
             AppExecutorUtil.getAppExecutorService().execute {
                 try {
                     val result = linkedSetOf<VirtualFile>()
-                    collectAllMatched(rootVf, getProcessedPatterns(), result)
-                    if (disposed || project.isDisposed) return@execute
-                    if (scheduledRootRebuilds[rootPath] != rebuildToken) return@execute
-                    // 此处是"缓存重建完成"的首次刷新，不走防抖（防抖会引入 500ms 延迟导致闪动）；
-                    // 防抖仅用于 VFS/VCS 事件可能快速连续触发的外部监听器回调。
-                    claimedByRoot[rootPath] =
+                    if (!collectAllMatched(rootVf, getProcessedPatterns(), result)) return@execute
+                    val claimed =
                         ClaimedRoot(
                             files = result,
                             paths = result.mapTo(hashSetOf()) { it.path },
                         )
-                    // 重建扁平路径集合，供 suppressClaimedItems() O(1) 查询
-                    allClaimedPaths = claimedByRoot.values.flatMapTo(hashSetOf()) { it.paths }
+                    synchronized(claimedLock) {
+                        // 令牌校验与写入在同一把锁内，invalidateClaimedFiles() 之后不会写回过期结果
+                        if (scheduledRootRebuilds[rootPath] != rebuildToken) return@execute
+                        claimedByRoot[rootPath] = claimed
+                        // 重建扁平路径集合，供 suppressClaimedItems() O(1) 查询
+                        allClaimedPaths = claimedByRoot.values.flatMapTo(hashSetOf()) { it.paths }
+                    }
                     if (LOG.isDebugEnabled) {
                         LOG.debug("Rebuilt claimed cache for root='$rootPath' with ${result.size} entries")
                     }
+                    // 此处是"缓存重建完成"的首次刷新，不走防抖（防抖会引入 500ms 延迟导致闪动）；
+                    // 防抖仅用于 VFS/VCS 事件可能快速连续触发的外部监听器回调。
                     refreshProjectView()
                 } finally {
                     scheduledRootRebuilds.remove(rootPath, rebuildToken)

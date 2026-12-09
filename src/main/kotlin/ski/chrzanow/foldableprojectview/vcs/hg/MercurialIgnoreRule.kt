@@ -6,7 +6,7 @@ import java.util.regex.Pattern
  * Mercurial .hgignore 单条规则。
  *
  * `.hgignore` 支持两种语法，可在文件中通过 `syntax: glob` / `syntax: regexp` 指令切换：
- * - GLOB：与 fnmatch / Unix shell 类似（含 `/` 锚定到 repo root，否则匹配任意路径段）
+ * - GLOB：与 fnmatch / Unix shell 类似（relglob 语义，不锚定到 repo root，可匹配任意路径层级）
  * - REGEXP：Python 正则（hg 默认语法，与 Java 正则大致兼容；用 re.search 语义）
  */
 sealed class MercurialIgnoreRule {
@@ -41,8 +41,7 @@ sealed class MercurialIgnoreRule {
 
         /**
          * hg glob → Java regex。
-         * - 含 `/`：锚定到路径起始（相对 hg root）
-         * - 不含 `/`：可匹配任意路径段（basename 模式）
+         * - 不锚定：无论是否含 `/`，都可从任意路径段开始匹配（hg relglob 语义）
          * - 同时允许"目录命中"：pattern 之后可附 `/...`
          */
         private fun globToRegex(glob: String): String {
@@ -98,12 +97,8 @@ sealed class MercurialIgnoreRule {
                     }
                 }
             }
-            val body = sb.toString()
-            return if (glob.contains('/')) {
-                "^$body(?:/.*)?$"
-            } else {
-                "(?:^|.*/)$body(?:/.*)?$"
-            }
+            // .hgignore 中 glob 按 relglob 处理（hg match.py）：任何模式都不锚定到仓库根
+            return "(?:^|.*/)$sb(?:/.*)?$"
         }
 
         /**

@@ -47,7 +47,7 @@ object PathUtils {
 
     /**
      * 检查路径是否匹配 glob 模式
-     * 支持: * (任意字符), ? (单个字符), ** (递归目录)
+     * 支持: * (任意字符), ? (单个字符), ** (递归目录), [abc] / [a-z] / [!abc] (字符类)
      */
     fun matchesGlobPattern(
         pattern: String,
@@ -80,9 +80,19 @@ object PathUtils {
                         }
                     }
                     '?' -> regex.append("[^/]")
+                    '[' -> {
+                        val end = findCharClassEnd(pattern, i + 1)
+                        if (end < 0) {
+                            // 未闭合的 [ 按字面量处理
+                            regex.append("\\[")
+                        } else {
+                            appendCharClass(regex, pattern.substring(i + 1, end))
+                            i = end
+                        }
+                    }
                     '.' -> regex.append("\\.")
                     '\\' -> regex.append("\\\\")
-                    '+', '^', '$', '|', '(', ')', '{', '}', '[', ']' -> {
+                    '+', '^', '$', '|', '(', ')', '{', '}', ']' -> {
                         regex.append("\\").append(c)
                     }
                     else -> regex.append(c)
@@ -93,5 +103,37 @@ object PathUtils {
         } catch (_: Exception) {
             INVALID_PATTERN
         }
+    }
+
+    /**
+     * 查找字符类的闭合 ]（start 为 [ 之后的位置），未找到返回 -1。
+     * 遵循 POSIX fnmatch：紧跟 [、[! 或 [^ 的 ] 视为字面量。
+     */
+    private fun findCharClassEnd(
+        pattern: String,
+        start: Int,
+    ): Int {
+        var i = start
+        if (i < pattern.length && (pattern[i] == '!' || pattern[i] == '^')) i++
+        if (i < pattern.length && pattern[i] == ']') i++
+        return pattern.indexOf(']', i)
+    }
+
+    /**
+     * 将 glob 字符类内容（不含两侧方括号）转为正则字符类。
+     * 取反类额外排除 '/'，并转义在 Java 正则字符类中有特殊含义的字符（[ ] \ ^ &）。
+     */
+    private fun appendCharClass(
+        regex: StringBuilder,
+        body: String,
+    ) {
+        val negated = body.isNotEmpty() && (body[0] == '!' || body[0] == '^')
+        val members = if (negated) body.substring(1) else body
+        regex.append(if (negated) "[^/" else "[")
+        for (ch in members) {
+            if (ch in "[]\\^&") regex.append('\\')
+            regex.append(ch)
+        }
+        regex.append(']')
     }
 }

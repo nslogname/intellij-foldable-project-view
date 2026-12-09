@@ -109,24 +109,33 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
 
     override fun isIgnored(file: VirtualFile): Boolean {
         if (disposed || project.isDisposed) return false
-        return PerformanceMonitor.measureTime("GitIgnoreProvider.isIgnored") {
-            val projectRelativePath = PathUtils.getRelativePath(file, project) ?: return@measureTime false
-            val snapshot = rulesSnapshot
-            // rebuildAllIgnoreRules() 在每次规则变更时都会 clear() 缓存，
-            // 因此键无需带版本号；写回时再校验版本以避免脏写。
-            val cacheKey = file.path
-            ignoredPathsCache.get(cacheKey)?.let {
-                PerformanceMonitor.incrementCounter("gitignore.cache.hit")
-                return@measureTime it
-            }
-            PerformanceMonitor.incrementCounter("gitignore.cache.miss")
-            val gitRootRelativePath = getGitRootRelativePath(file) ?: projectRelativePath
-            val ignored = checkIgnoreRules(gitRootRelativePath, file.isDirectory, snapshot)
-            if (rulesSnapshot.version == snapshot.version) {
-                ignoredPathsCache.put(cacheKey, ignored)
-            }
-            ignored
+        return PerformanceMonitor.measureTime("GitIgnoreProvider.isIgnored") { isIgnoredCached(file) }
+    }
+
+    /**
+     * 带缓存的忽略判断。git 规定父目录被忽略时其下内容一律被忽略且无法被 `!` 重新包含，
+     * 因此先递归检查父目录（同样走缓存，摊还成本为 O(1)），递归止于项目根目录之外。
+     */
+    private fun isIgnoredCached(file: VirtualFile): Boolean {
+        val projectRelativePath = PathUtils.getRelativePath(file, project) ?: return false
+        val snapshot = rulesSnapshot
+        // rebuildAllIgnoreRules() 在每次规则变更时都会 clear() 缓存，
+        // 因此键无需带版本号；写回时再校验版本以避免脏写。
+        val cacheKey = file.path
+        ignoredPathsCache.get(cacheKey)?.let {
+            PerformanceMonitor.incrementCounter("gitignore.cache.hit")
+            return it
         }
+        PerformanceMonitor.incrementCounter("gitignore.cache.miss")
+        val parent = file.parent
+        val gitRootRelativePath = getGitRootRelativePath(file) ?: projectRelativePath
+        val ignored =
+            (parent != null && isIgnoredCached(parent)) ||
+                checkIgnoreRules(gitRootRelativePath, file.isDirectory, snapshot)
+        if (rulesSnapshot.version == snapshot.version) {
+            ignoredPathsCache.put(cacheKey, ignored)
+        }
+        return ignored
     }
 
     override fun reindex() {
@@ -416,20 +425,14 @@ class GitIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
 
     private fun findGlobalGitignorePath(): String? {
         return try {
-            val home = homeDir ?: return null
-            val xdgPath = "$home/.config/git/ignore".takeIf { File(it).exists() }
-            val conventionPath = "$home/.gitignore_global".takeIf { File(it).exists() }
-            // 决策表（避免无意义的 git config 进程开销，同时保证与 git 行为一致）：
-            //   - 两文件都存在  → 必须查 git config 消歧（用户可能配了 core.excludesfile 指向其一）
-            //   - 仅 XDG 存在   → 即 git 的默认行为，直接用
-            //   - 仅约定文件存在 → 用户大概率显式配置了 core.excludesfile 指向它，直接用
-            //   - 两文件都不存在 → 仍可能有自定义路径，回退到 git config
-            when {
-                xdgPath != null && conventionPath != null ->
-                    getGitConfigExcludesFile() ?: xdgPath
-                xdgPath != null -> xdgPath
-                conventionPath != null -> conventionPath
-                else -> getGitConfigExcludesFile()
+            // 与 git 一致：core.excludesFile 已配置则只用它；否则回退到 $XDG_CONFIG_HOME/git/ignore
+            // （XDG_CONFIG_HOME 未设置时为 ~/.config）。git config 进程结果会被永久缓存。
+            getGitConfigExcludesFile() ?: run {
+                val configHome =
+                    System.getenv("XDG_CONFIG_HOME")?.takeIf { it.isNotEmpty() }
+                        ?: homeDir?.let { "$it/.config" }
+                        ?: return null
+                "$configHome/git/ignore".takeIf { File(it).exists() }
             }
         } catch (e: Exception) {
             LOG.debug("Failed to find global gitignore path", e)

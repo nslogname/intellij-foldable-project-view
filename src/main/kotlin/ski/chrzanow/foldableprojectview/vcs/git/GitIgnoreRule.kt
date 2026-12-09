@@ -38,7 +38,8 @@ data class GitIgnoreRule(
             pattern: String,
             matchDescendant: Boolean,
         ): Pattern {
-            val anchored = pattern.startsWith("/")
+            // git 规范：模式开头或中间出现 '/'（结尾 '/' 已在 parse 中剥离）即相对 .gitignore 所在目录锚定
+            val anchored = pattern.contains('/')
             val sb = StringBuilder()
             var i = 0
             val len = pattern.length

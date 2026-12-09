@@ -51,6 +51,10 @@ class SvnIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
     private val notifyTaskRef = AtomicReference<ScheduledFuture<*>?>(null)
     private val notifyDebounceMs = 500L
 
+    // 上次 changeListUpdateDone 时的 ignored 路径集合；ChangeListManager 每次保存文件都会回调，
+    // 仅在集合真正变化时才清缓存并通知，避免每次保存都触发整棵项目树重建
+    private val lastIgnoredPaths = AtomicReference<Set<String>>(emptySet())
+
     init {
         AppExecutorUtil.getAppExecutorService().execute {
             try {
@@ -111,7 +115,10 @@ class SvnIgnoreProvider(private val project: Project) : VcsIgnoreProvider {
                 object : ChangeListListener {
                     override fun changeListUpdateDone() {
                         if (disposed || available != true) return
-                        // VCS 状态可能变更，本层缓存已过期；下次查询会重新读取
+                        val ignoredPaths =
+                            ChangeListManager.getInstance(project).ignoredFilePaths.mapTo(hashSetOf()) { it.path }
+                        if (lastIgnoredPaths.getAndSet(ignoredPaths) == ignoredPaths) return
+                        // ignored 集合已变化，本层缓存过期；下次查询会重新读取
                         ignoredCache.clear()
                         notifyChangedDebounced()
                     }

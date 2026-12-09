@@ -138,6 +138,41 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
             }
         }
     }
+
+    // 预览 provider 必须是单例：平台每次 getChildElements() 都会调用 getProviders()，
+    // 若每次新建实例，会累积 Disposer 子节点与 afterPropagation 监听器，且认领缓存永远为空导致无限重建刷新
+    private val previewProvider: FoldableTreeStructureProviderImpl by lazy {
+        FoldableTreeStructureProviderImpl(
+            project,
+            parentDisposable = previewProviderDisposable,
+            registerListeners = false,
+            refreshProjectViewAction = {
+                projectView.updateFromRoot(true)
+            },
+        ).apply {
+            withState(
+                FoldableProjectState.fromGraphProperties(
+                    foldingEnabledProperty,
+                    foldDirectoriesProperty,
+                    foldIgnoredFilesProperty,
+                    foldUntrackedFilesProperty,
+                    hideEmptyGroupsProperty,
+                    hideAllGroupsProperty,
+                    caseInsensitiveProperty,
+                    foldInAllDirectoriesProperty,
+                    patternsProperty,
+                ),
+            )
+            propertyGraph.afterPropagation(previewProviderDisposable) {
+                if (!previewProviderDisposed) {
+                    // 预览状态变化后认领缓存已过期，必须先失效再刷新，否则"所有目录折叠"预览不会更新
+                    invalidateClaimedFiles()
+                    projectView.updateFromRoot(true)
+                }
+            }
+        }
+    }
+
     private val projectViewLazy =
         lazy {
             object : ProjectViewPane(project) {
@@ -147,35 +182,7 @@ class FoldableProjectViewConfigurable(private val project: Project) : Searchable
                     object : AbstractProjectTreeStructure(project) {
                         override fun getProviders() =
                             try {
-                                listOf(
-                                    FoldableTreeStructureProviderImpl(
-                                        project,
-                                        parentDisposable = previewProviderDisposable,
-                                        registerListeners = false,
-                                        refreshProjectViewAction = {
-                                            updateFromRoot(true)
-                                        },
-                                    ).apply {
-                                        propertyGraph.afterPropagation {
-                                            if (!previewProviderDisposed) {
-                                                updateFromRoot(true)
-                                            }
-                                        }
-                                        withState(
-                                            FoldableProjectState.fromGraphProperties(
-                                                foldingEnabledProperty,
-                                                foldDirectoriesProperty,
-                                                foldIgnoredFilesProperty,
-                                                foldUntrackedFilesProperty,
-                                                hideEmptyGroupsProperty,
-                                                hideAllGroupsProperty,
-                                                caseInsensitiveProperty,
-                                                foldInAllDirectoriesProperty,
-                                                patternsProperty,
-                                            ),
-                                        )
-                                    },
-                                )
+                                listOf(previewProvider)
                             } catch (_: Exception) {
                                 // Return empty list if provider creation fails (e.g., in headless environment)
                                 emptyList()

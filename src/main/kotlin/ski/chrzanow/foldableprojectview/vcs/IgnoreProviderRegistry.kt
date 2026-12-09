@@ -4,6 +4,7 @@ import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.extensions.ExtensionPointName
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
 import com.intellij.openapi.vcs.changes.ChangeListManager
 import com.intellij.openapi.vfs.VirtualFile
 import ski.chrzanow.foldableprojectview.utils.taggedLogger
@@ -35,20 +36,11 @@ class IgnoreProviderRegistry(private val project: Project) : Disposable {
 
     fun hasActiveProvider(): Boolean = providers.any { it.isAvailable() }
 
-    fun reindexAll() = providers.forEach { it.reindex() }
-
-    override fun dispose() {
-        providers.forEach { provider ->
-            try {
-                // 直接调用 dispose()，不用 Disposer.dispose()。
-                // Provider 通过 create() 手动实例化，未注册到 Disposer 树，
-                // Disposer.dispose() 会将其标记为 root disposable 并在已知情况下可能重复处理。
-                provider.dispose()
-            } catch (e: Exception) {
-                LOG.warn("Failed to dispose VcsIgnoreProvider: ${provider.id}", e)
-            }
-        }
-    }
+    /**
+     * Provider 已在创建时注册为本服务的 Disposer 子节点，由 Disposer 在本服务销毁前统一释放；
+     * 其内部以 provider 为父节点挂载的 MessageBus 连接 / ChangeListListener 也随之解除。
+     */
+    override fun dispose() = Unit
 
     private fun discoverProviders(): List<VcsIgnoreProvider> {
         val discovered =
@@ -57,6 +49,10 @@ class IgnoreProviderRegistry(private val project: Project) : Disposable {
                     .mapNotNull { factory ->
                         try {
                             factory.create(project).also {
+                                // 服务已销毁时（项目关闭途中首次访问）tryRegister 失败，立即释放避免泄漏
+                                if (!Disposer.tryRegister(this, it)) {
+                                    Disposer.dispose(it)
+                                }
                                 LOG.info("Registered VcsIgnoreProvider: ${it.id} (${it.displayName})")
                             }
                         } catch (e: Exception) {
