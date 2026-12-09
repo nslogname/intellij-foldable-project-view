@@ -41,6 +41,19 @@
 
 ---
 
+## 界面截图
+
+| 根目录折叠 | 在所有目录中折叠 |
+| :---: | :---: |
+| <img src=".github/images/zh/project-view.png" width="380" alt="根目录匹配文件与 VCS 忽略目录折叠进同一分组"> | <img src=".github/images/zh/fold-in-all-directories.png" width="380" alt="嵌套目录中的匹配文件按原路径折叠"> |
+| 根目录下匹配规则的文件与被 VCS 忽略的目录统一折叠进一个分组。 | 子目录中的匹配文件同样折叠，并保留原有目录层级。 |
+
+**设置页与实时预览**：*设置 → 工具 → Foldable Project View*
+
+<img src=".github/images/zh/settings.png" width="820" alt="带项目视图实时预览的设置页">
+
+---
+
 ## 安装方式
 
 ### 方式一：从 JetBrains 插件市场安装（推荐）

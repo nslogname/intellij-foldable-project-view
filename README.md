@@ -41,6 +41,19 @@ It collapses noisy root or nested files (build artifacts, config files, VCS-igno
 
 ---
 
+## Screenshots
+
+| Root folding | Fold in all directories |
+| :---: | :---: |
+| <img src=".github/images/project-view.png" width="380" alt="Root files and VCS-ignored directories folded into one group"> | <img src=".github/images/fold-in-all-directories.png" width="380" alt="Matching files in nested directories folded with their path preserved"> |
+| Matching root files and VCS-ignored directories are folded into a single group. | Matches from nested directories are folded too, with their directory path preserved. |
+
+**Settings with live preview** — *Settings → Tools → Foldable Project View*
+
+<img src=".github/images/settings.png" width="820" alt="Settings page with live Project View preview">
+
+---
+
 ## Installation
 
 ### Option 1: Install from JetBrains Marketplace (Recommended)
