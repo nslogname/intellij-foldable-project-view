@@ -88,6 +88,42 @@
     <resource-bundle>messages.FoldableProjectView</resource-bundle>
 
     <change-notes><![CDATA[
+        <h3>1.3.3</h3>
+        <h4>Fixes</h4>
+        <ul>
+            <li><b>Character classes in folding rules</b> — <code>[Tt]est</code>, <code>*.[oa]</code>,
+                ranges like <code>[0-9]</code> and negation <code>[!abc]</code> now match as documented.</li>
+            <li><b>Folded directories stay whole</b> — An ignored or matched directory now appears only
+                inside the folded group, instead of having its contents folded one by one.</li>
+            <li><b>Settings preview for "Fold in all directories"</b> — The live preview now updates
+                immediately instead of waiting for the Settings dialog to close.</li>
+            <li><b>More accurate .gitignore handling</b> — Patterns with a slash in the middle
+                (e.g. <code>src/generated</code>) are anchored to the .gitignore directory, files inside
+                ignored directories are treated as ignored, and the global ignore file follows Git's
+                lookup order (<code>core.excludesFile</code>, then <code>$XDG_CONFIG_HOME/git/ignore</code>).</li>
+            <li><b>.hgignore glob patterns</b> — Patterns containing a slash now match at any depth,
+                as in Mercurial.</li>
+            <li><b>Refresh and stability</b> — Folding updates after renaming or copying files; files
+                ignored by the IDE are skipped during scans; fewer redundant refreshes in SVN projects;
+                the Settings preview no longer accumulates listeners.</li>
+        </ul>
+        <h3>1.3.3 (中文)</h3>
+        <h4>修复</h4>
+        <ul>
+            <li><b>折叠规则支持字符类</b> — <code>[Tt]est</code>、<code>*.[oa]</code>、范围 <code>[0-9]</code>
+                及取反 <code>[!abc]</code> 现已按文档正确匹配。</li>
+            <li><b>目录整体折叠</b> — 被忽略或匹配规则的目录只会整体出现在折叠组中，不再把其中文件逐个折叠。</li>
+            <li><b>"在所有目录中折叠"设置预览</b> — 勾选后预览立即生效，不再等到关闭设置窗口。</li>
+            <li><b>.gitignore 解析更准确</b> — 中间带斜杠的规则（如 <code>src/generated</code>）相对 .gitignore
+                所在目录锚定；被忽略目录内的文件同样视为忽略；全局忽略文件按 Git 的查找顺序读取
+                （<code>core.excludesFile</code>，其次 <code>$XDG_CONFIG_HOME/git/ignore</code>）。</li>
+            <li><b>.hgignore glob 规则</b> — 含斜杠的规则在任意层级均可匹配，与 Mercurial 行为一致。</li>
+            <li><b>刷新与稳定性</b> — 重命名、复制文件后折叠结果及时更新；扫描时跳过 IDE 已忽略的文件；
+                减少 SVN 项目中的无效刷新；设置预览不再累积监听器。</li>
+        </ul>
+
+        <hr/>
+
         <h3>1.3.2</h3>
         <ul>
             <li>Extended IntelliJ Platform compatibility up to <b>2026.3</b> (<code>263.*</code>).</li>
@@ -97,82 +133,6 @@
         <ul>
             <li>扩展 IntelliJ 平台兼容范围至 <b>2026.3</b>（<code>263.*</code>）。</li>
             <li>完善 ktlint 代码规范与开源项目文档。</li>
-        </ul>
-
-        <hr/>
-
-        <h3>1.3.1</h3>
-
-        <h4>Fixes</h4>
-        <ul>
-            <li><b>Eliminated project view flicker while editing</b> — The project tree no
-                longer briefly collapses and re-expands every time you save a file.</li>
-            <li><b>Skip unnecessary refreshes when VCS state hasn't changed</b> — With
-                "Hide untracked files" or "Hide ignored files" enabled, the project view
-                now only refreshes when the set of folded files actually changes, instead
-                of after every file save.</li>
-        </ul>
-
-        <hr/>
-
-        <h3>1.3.1 (中文)</h3>
-
-        <h4>修复</h4>
-        <ul>
-            <li><b>消除编辑文件时的项目视图闪动</b> — 保存文件时项目视图不再"短暂收起再展开"。</li>
-            <li><b>VCS 状态未变化时跳过无效刷新</b> — 启用"隐藏未追踪的文件"或"隐藏忽略的文件"时，
-                仅在折叠文件集合真正发生变化时才刷新项目视图，不再因为每次保存都重建整棵树。</li>
-        </ul>
-
-        <hr/>
-
-        <h3>1.3.0</h3>
-
-        <h4>Features</h4>
-        <ul>
-            <li><b>Mercurial support</b> — Native <code>.hgignore</code> parsing
-                (both <code>glob</code> and <code>regexp</code> syntaxes). "Hide ignored files"
-                now works out of the box in Mercurial repositories.</li>
-            <li><b>Subversion support</b> — Improved performance for "Hide ignored files"
-                in SVN working copies via a dedicated caching layer.</li>
-        </ul>
-
-        <h4>Fixes</h4>
-        <ul>
-            <li><b>Character-class patterns in .gitignore</b> — Patterns like
-                <code>[Tt]est</code>, <code>*.[oa]</code> and the POSIX negation
-                <code>[!abc]</code> were silently ignored. They now match correctly.</li>
-            <li><b>Faster project view in multi-module projects</b> — Eliminated repeated
-                module-root scanning on every render.</li>
-            <li><b>Faster startup</b> — Skips a slow Git command when your global ignore
-                file is already at a standard location.</li>
-            <li><b>Reduced UI lag during file scans</b> — Restored short-circuit evaluation
-                that was accidentally bypassing VCS queries; lower CPU on large folders.</li>
-            <li><b>Stack-overflow safety</b> — Replaced recursion with iteration when scanning
-                deeply nested directory trees.</li>
-        </ul>
-
-        <hr/>
-
-        <h3>1.3.0 (中文)</h3>
-
-        <h4>新功能</h4>
-        <ul>
-            <li><b>Mercurial 支持</b> — 原生解析 <code>.hgignore</code>（支持 <code>glob</code>
-                和 <code>regexp</code> 两种语法）。Mercurial 仓库现可直接使用"隐藏忽略文件"。</li>
-            <li><b>Subversion 支持</b> — 在 SVN 工作副本中"隐藏忽略文件"性能更优，
-                带专属缓存层。</li>
-        </ul>
-
-        <h4>修复</h4>
-        <ul>
-            <li><b>.gitignore 字符类模式</b> — <code>[Tt]est</code>、<code>*.[oa]</code>、
-                以及 POSIX 否定语法 <code>[!abc]</code> 之前完全不生效，现已正确匹配。</li>
-            <li><b>多模块项目视图响应更快</b> — 消除每次刷新时重复扫描模块根的开销。</li>
-            <li><b>启动更快</b> — 当全局忽略文件在标准位置时，跳过较慢的 Git 命令。</li>
-            <li><b>大目录浏览更流畅</b> — 修复条件求值意外退化导致的冗余 VCS 查询，
-                降低大文件夹下的 CPU 占用。</li>
-            <li><b>深层目录稳定性</b> — 用迭代替代递归，避免极深目录结构下的栈溢出。</li>
         </ul>
 
     ]]></change-notes>
