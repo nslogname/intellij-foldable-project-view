@@ -111,6 +111,8 @@ cd intellij-foldable-project-view
 
 同时感谢 [IntelliJ Platform Gradle Plugin](https://github.com/JetBrains/intellij-platform-gradle-plugin) 提供的构建工具链。
 
+感谢 [**LINUX DO**](https://linux.do) 社区佬友们的反馈、建议与支持。
+
 ---
 
 ## 开源协议

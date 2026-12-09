@@ -111,6 +111,8 @@ Sincere thanks to Jakub Chrzanowski and all contributors of the original plugin 
 
 Also built using the [IntelliJ Platform Gradle Plugin](https://github.com/JetBrains/intellij-platform-gradle-plugin).
 
+Thanks to the [**LINUX DO**](https://linux.do) community for the feedback, suggestions, and support.
+
 ---
 
 ## License
